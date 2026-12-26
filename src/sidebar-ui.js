@@ -1,0 +1,2996 @@
+/**
+ * 右侧播放栏（EchoMusic 插件）—— 共享界面与工具
+ *
+ * 主窗口侧栏与独立窗口共用这里的 UI，数据来源通过 env.ctx 注入：
+ *   - 主窗口：宿主真实的 ctx.player / ctx.playlist / ctx.lyrics
+ *   - 独立窗口：window.js 用 nowPlaying / miniPlayer 快照搭出的适配器
+ */
+
+export const STORAGE_KEY = "prefs";
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  width: 288,
+  rotateCover: true,
+  collapsed: false,
+  splitRatio: 0.6,
+  queueCover: true,
+  lyricsVisible: true,
+  lyricJumpMode: "single",
+  lyricsTranslation: true,
+  lyricsRomanization: true,
+  lyricsFontSize: 13,
+  lyricsLineHeight: 2,
+  lyricsPanelOpacity: 100,
+  lyricsPanelBlur: 0,
+  coverBackdropBlur: true,
+  panelView: "queue",
+  themeAccent: "host",
+  themeAccentColor: "#e9997c",
+  themeBackgroundOpacity: 100,
+  detached: false,
+  floatBounds: null,
+  floatEdge: "",
+  floatAlwaysOnTop: false,
+  floatOpacity: 100,
+  floatRadius: 18,
+  floatShadow: true,
+  floatMini: false,
+});
+
+export const THEME_ACCENT_PRESETS = [
+  { id: "host", label: "跟随宿主", color: "" },
+  { id: "coral", label: "珊瑚", color: "#e9997c" },
+  { id: "blue", label: "天蓝", color: "#5aa9f8" },
+  { id: "mint", label: "薄荷", color: "#54c7a1" },
+  { id: "violet", label: "紫罗兰", color: "#b58cf2" },
+  { id: "custom", label: "自定义", color: "" },
+];
+
+export const THEME_ACCENT_IDS = THEME_ACCENT_PRESETS.map((preset) => preset.id);
+
+/** 按 sRGB 亮度选一个能在强调色上读得清的前景色。 */
+export const contrastTextFor = (hex) => {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!match) return "#000000";
+  const value = parseInt(match[1], 16);
+  const r = ((value >> 16) & 255) / 255;
+  const g = ((value >> 8) & 255) / 255;
+  const b = (value & 255) / 255;
+  const lin = (c) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const luma = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  return luma > 0.55 ? "#000000" : "#ffffff";
+};
+
+export const WIDTH_MIN = 260;
+export const WIDTH_MAX = 440;
+export const COLLAPSED_WIDTH = 46;
+export const WIDTH_PRESETS = [
+  { label: "紧凑", value: 260 },
+  { label: "标准", value: 288 },
+  { label: "宽", value: 360 },
+];
+
+export const SPLIT_MIN = 1 / 3;
+export const SPLIT_MAX = 2 / 3;
+export const LYRICS_AUTO_HIDE_BELOW = 405;
+export const LYRICS_LINE_HEIGHT = 26;
+export const ROW_HEIGHT = 54;
+export const VIRTUALIZE_AFTER = 240;
+export const VIRTUAL_OVERSCAN = 8;
+
+export const FLOAT_WINDOW_ID = "right-sidebar-window";
+/** 主窗口 → 独立窗口的状态快照（轮询）。BroadcastChannel 跨 storage partition 不互通。 */
+export const BRIDGE_KEY = "windowBridge";
+/** 独立窗口 → 主窗口的消息队列（id 单调递增，主窗口按 id 消费）。 */
+export const WINDOW_MAILBOX_KEY = "windowMailbox";
+/** 当前活动队列的轻量快照（窗口用它显示与主侧栏一致的队列，含专辑 / 时长）。 */
+export const WINDOW_QUEUE_KEY = "windowQueueSnapshot";
+export const FLOAT_MIN_WIDTH = 260;
+export const FLOAT_MAX_WIDTH = 600;
+export const FLOAT_MIN_HEIGHT = 480;
+export const FLOAT_MAX_HEIGHT = 1600;
+export const FLOAT_DEFAULT_WIDTH = 304;
+export const FLOAT_DEFAULT_HEIGHT = 760;
+
+export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+export const classNames = (...parts) => parts.flat().filter(Boolean).join(" ");
+
+export const formatTime = (seconds) => {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
+};
+
+export const toId = (value) => {
+  if (value === null || value === undefined) return "";
+  const text = String(value).trim();
+  return text === "0" || text === "null" || text === "undefined" ? "" : text;
+};
+
+export const songTitle = (song) => {
+  const raw = song?.title || song?.name || "";
+  const text = String(raw).trim();
+  return text || "未知歌曲";
+};
+
+export const songArtist = (song) => {
+  if (!song) return "未知歌手";
+  for (const list of [song.artists, song.singers]) {
+    if (Array.isArray(list)) {
+      const names = list
+        .map((item) => {
+          if (typeof item === "string") return item.trim();
+          return String(item?.name || item?.title || item?.nickname || "").trim();
+        })
+        .filter(Boolean);
+      if (names.length > 0) return names.join("、");
+    }
+  }
+  const fallback = String(song.artist || song.singer || song.artistName || "").trim();
+  return fallback || "未知歌手";
+};
+
+export const songAlbum = (song) => {
+  if (!song) return "";
+  const raw = song.albumName || song.album?.name || song.album || "";
+  return typeof raw === "string" ? raw.trim() : "";
+};
+
+/** 兼容秒 / 毫秒 / "mm:ss" 三种写法。 */
+export const songDuration = (song) => {
+  if (!song) return 0;
+  let raw = song.duration ?? song.dt ?? song.interval ?? song.length ?? 0;
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    if (text.includes(":")) {
+      const parts = text.split(":").map((part) => Number(part));
+      if (parts.every((part) => Number.isFinite(part))) {
+        return parts.reduce((total, part) => total * 60 + part, 0);
+      }
+      return 0;
+    }
+    raw = Number(text);
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return value > 10000 ? value / 1000 : value;
+};
+
+export const getCoverUrl = (song) => {
+  if (!song) return "";
+  const raw =
+    song.coverUrl ||
+    song.cover ||
+    song.albumCoverUrl ||
+    song.album?.coverUrl ||
+    song.album?.cover ||
+    song.picUrl ||
+    song.img ||
+    "";
+  let url = String(raw).trim();
+  if (!url) return "";
+  if (url.startsWith("//")) url = `https:${url}`;
+  if (/^http:\/\//i.test(url)) url = url.replace(/^http:/i, "https:");
+  return url;
+};
+
+export const rowMatchesId = (song, id) => {
+  if (!song || !id) return false;
+  const candidates = [song.id, song.songId, song.mixSongId, song.fileId, song.hash, song.sourceId];
+  return candidates.some((value) => {
+    const text = toId(value);
+    if (!text) return false;
+    return text === id || (song.hash && text.toLowerCase() === id.toLowerCase());
+  });
+};
+
+export const sanitizeFloatBounds = (value) => {
+  if (!value || typeof value !== "object") return null;
+  const x = Number(value.x);
+  const y = Number(value.y);
+  const width = Number(value.width);
+  const height = Number(value.height);
+  if (![x, y, width, height].every((number) => Number.isFinite(number))) return null;
+  return {
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.round(clamp(width, FLOAT_MIN_WIDTH, FLOAT_MAX_WIDTH)),
+    height: Math.round(clamp(height, FLOAT_MIN_HEIGHT, FLOAT_MAX_HEIGHT)),
+  };
+};
+
+/** 旧版本 prefs 只有 width / rotateCover / collapsed，这里逐项校验并补齐默认值。 */
+export function normalizePrefs(saved) {
+  const out = { ...DEFAULT_SETTINGS, floatBounds: null };
+  if (!saved || typeof saved !== "object") return out;
+
+  if (saved.width !== undefined && saved.width !== null && Number.isFinite(Number(saved.width))) {
+    out.width = clamp(Math.round(Number(saved.width) / 2) * 2, WIDTH_MIN, WIDTH_MAX);
+  }
+  if (typeof saved.rotateCover === "boolean") out.rotateCover = saved.rotateCover;
+  if (typeof saved.collapsed === "boolean") out.collapsed = saved.collapsed;
+  if (saved.splitRatio !== undefined && Number.isFinite(Number(saved.splitRatio))) {
+    out.splitRatio = clamp(Number(saved.splitRatio), SPLIT_MIN, SPLIT_MAX);
+  }
+  if (typeof saved.queueCover === "boolean") out.queueCover = saved.queueCover;
+  if (typeof saved.lyricsVisible === "boolean") out.lyricsVisible = saved.lyricsVisible;
+  if (saved.lyricJumpMode === "single" || saved.lyricJumpMode === "double") {
+    out.lyricJumpMode = saved.lyricJumpMode;
+  }
+  if (typeof saved.lyricsTranslation === "boolean") out.lyricsTranslation = saved.lyricsTranslation;
+  if (typeof saved.lyricsRomanization === "boolean") out.lyricsRomanization = saved.lyricsRomanization;
+  if (saved.lyricsFontSize !== undefined && Number.isFinite(Number(saved.lyricsFontSize))) {
+    out.lyricsFontSize = clamp(Math.round(Number(saved.lyricsFontSize)), 11, 20);
+  }
+  if (saved.lyricsLineHeight !== undefined && Number.isFinite(Number(saved.lyricsLineHeight))) {
+    out.lyricsLineHeight = clamp(Math.round(Number(saved.lyricsLineHeight) * 100) / 100, 1.2, 2.4);
+  }
+  if (saved.lyricsPanelOpacity !== undefined && Number.isFinite(Number(saved.lyricsPanelOpacity))) {
+    out.lyricsPanelOpacity = clamp(Math.round(Number(saved.lyricsPanelOpacity)), 0, 100);
+  }
+  if (saved.lyricsPanelBlur !== undefined && Number.isFinite(Number(saved.lyricsPanelBlur))) {
+    out.lyricsPanelBlur = clamp(Math.round(Number(saved.lyricsPanelBlur)), 0, 24);
+  }
+  if (typeof saved.coverBackdropBlur === "boolean") out.coverBackdropBlur = saved.coverBackdropBlur;
+  if (saved.panelView === "queue" || saved.panelView === "lyrics") out.panelView = saved.panelView;
+  if (THEME_ACCENT_IDS.includes(saved.themeAccent)) out.themeAccent = saved.themeAccent;
+  if (typeof saved.themeAccentColor === "string" && /^#[0-9a-f]{6}$/i.test(saved.themeAccentColor)) {
+    out.themeAccentColor = saved.themeAccentColor;
+  }
+  if (saved.themeBackgroundOpacity !== undefined && Number.isFinite(Number(saved.themeBackgroundOpacity))) {
+    out.themeBackgroundOpacity = clamp(Math.round(Number(saved.themeBackgroundOpacity)), 30, 100);
+  }
+  if (typeof saved.detached === "boolean") out.detached = saved.detached;
+  out.floatBounds = sanitizeFloatBounds(saved.floatBounds);
+  if (typeof saved.floatEdge === "string") out.floatEdge = saved.floatEdge.slice(0, 40);
+  if (typeof saved.floatAlwaysOnTop === "boolean") out.floatAlwaysOnTop = saved.floatAlwaysOnTop;
+  if (saved.floatOpacity !== undefined && Number.isFinite(Number(saved.floatOpacity))) {
+    out.floatOpacity = clamp(Math.round(Number(saved.floatOpacity)), 40, 100);
+  }
+  if (saved.floatRadius !== undefined && Number.isFinite(Number(saved.floatRadius))) {
+    out.floatRadius = clamp(Math.round(Number(saved.floatRadius)), 0, 24);
+  }
+  if (typeof saved.floatShadow === "boolean") out.floatShadow = saved.floatShadow;
+  if (typeof saved.floatMini === "boolean") out.floatMini = saved.floatMini;
+  return out;
+}
+
+const ICONS = {
+  play: {
+    fill: true,
+    nodes: [
+      [
+        "path",
+        {
+          d: "M8 5.35v13.3c0 .93 1.02 1.5 1.82.98l10.45-6.65c.75-.48.75-1.57 0-2.05L9.82 4.37C9.02 3.85 8 4.42 8 5.35Z",
+        },
+      ],
+    ],
+  },
+  pause: {
+    fill: true,
+    nodes: [
+      ["rect", { x: 6.1, y: 4.8, width: 4.3, height: 14.4, rx: 1.5 }],
+      ["rect", { x: 13.6, y: 4.8, width: 4.3, height: 14.4, rx: 1.5 }],
+    ],
+  },
+  prev: {
+    fill: false,
+    nodes: [
+      ["path", { d: "M19.2 5.4 9.3 12l9.9 6.6V5.4Z" }],
+      ["path", { d: "M5.3 5.2v13.6" }],
+    ],
+  },
+  next: {
+    fill: false,
+    nodes: [
+      ["path", { d: "M4.8 5.4 14.7 12l-9.9 6.6V5.4Z" }],
+      ["path", { d: "M18.7 5.2v13.6" }],
+    ],
+  },
+  heart: {
+    fill: false,
+    nodes: [
+      [
+        "path",
+        {
+          d: "M12 20.35s-7.4-4.35-9.18-8.65C1.3 8.15 3.55 4.95 6.82 4.95c2.06 0 3.72 1.08 5.18 2.78 1.46-1.7 3.12-2.78 5.18-2.78 3.27 0 5.52 3.2 4 6.75C19.4 16 12 20.35 12 20.35Z",
+        },
+      ],
+    ],
+  },
+  heartFilled: {
+    fill: true,
+    nodes: [
+      [
+        "path",
+        {
+          d: "M12 20.35s-7.4-4.35-9.18-8.65C1.3 8.15 3.55 4.95 6.82 4.95c2.06 0 3.72 1.08 5.18 2.78 1.46-1.7 3.12-2.78 5.18-2.78 3.27 0 5.52 3.2 4 6.75C19.4 16 12 20.35 12 20.35Z",
+        },
+      ],
+    ],
+  },
+  sequential: {
+    fill: false,
+    nodes: [
+      ["path", { d: "M4 7h10" }],
+      ["path", { d: "M4 12h8" }],
+      ["path", { d: "M4 17h6" }],
+      ["path", { d: "m15.5 8.5 3.5 3.5-3.5 3.5" }],
+    ],
+  },
+  repeat: {
+    fill: false,
+    nodes: [
+      ["path", { d: "m17 2.8 3.8 3.8L17 10.4" }],
+      ["path", { d: "M3.6 11.2V10a3.4 3.4 0 0 1 3.4-3.4h13.8" }],
+      ["path", { d: "m7 21.2-3.8-3.8L7 13.6" }],
+      ["path", { d: "M20.4 12.8V14a3.4 3.4 0 0 1-3.4 3.4H3.2" }],
+    ],
+  },
+  repeatOne: {
+    fill: false,
+    nodes: [
+      ["path", { d: "m17 2.8 3.8 3.8L17 10.4" }],
+      ["path", { d: "M3.6 11.2V10a3.4 3.4 0 0 1 3.4-3.4h13.8" }],
+      ["path", { d: "m7 21.2-3.8-3.8L7 13.6" }],
+      ["path", { d: "M20.4 12.8V14a3.4 3.4 0 0 1-3.4 3.4H3.2" }],
+      ["path", { d: "M10.9 10.2h1.25v4.1" }],
+    ],
+  },
+  shuffle: {
+    fill: false,
+    nodes: [
+      ["path", { d: "M16 3.2h4.6v4.6" }],
+      ["path", { d: "M4.2 19.8 20.6 3.4" }],
+      ["path", { d: "M20.6 16.2v4.6H16" }],
+      ["path", { d: "m15 15 5.6 5.8" }],
+      ["path", { d: "m4.2 4.2 4.9 5.1" }],
+    ],
+  },
+  speaker: {
+    fill: false,
+    nodes: [
+      ["path", { d: "M4 9.4v5.2h3.3l4.5 3.8V5.6L7.3 9.4H4Z" }],
+      ["path", { d: "M15.6 9.4a3.7 3.7 0 0 1 0 5.2" }],
+      ["path", { d: "M18.2 6.8a7.4 7.4 0 0 1 0 10.4" }],
+    ],
+  },
+  mute: {
+    fill: false,
+    nodes: [
+      ["path", { d: "M4 9.4v5.2h3.3l4.5 3.8V5.6L7.3 9.4H4Z" }],
+      ["path", { d: "m15.6 9.5 5 5" }],
+      ["path", { d: "m20.6 9.5-5 5" }],
+    ],
+  },
+  lyrics: {
+    fill: false,
+    nodes: [
+      ["path", { d: "M4 6.3h16" }],
+      ["path", { d: "M4 11h11.5" }],
+      ["path", { d: "M4 15.7h8.5" }],
+      ["path", { d: "M18.8 16.2V8.4l2.7-.7v7.6" }],
+      ["circle", { cx: 17.2, cy: 16.3, r: 1.9 }],
+      ["circle", { cx: 19.9, cy: 15.3, r: 1.9 }],
+    ],
+  },
+  music: {
+    fill: false,
+    nodes: [
+      ["path", { d: "M9 17.5V5.2l11-2v12.3" }],
+      ["circle", { cx: 6, cy: 17.5, r: 3 }],
+      ["circle", { cx: 17, cy: 15.5, r: 3 }],
+    ],
+  },
+  search: {
+    fill: false,
+    nodes: [
+      ["circle", { cx: 11, cy: 11, r: 6.4 }],
+      ["path", { d: "m15.8 15.8 4.3 4.3" }],
+    ],
+  },
+  close: {
+    fill: false,
+    nodes: [
+      ["path", { d: "M6.2 6.2 17.8 17.8" }],
+      ["path", { d: "M17.8 6.2 6.2 17.8" }],
+    ],
+  },
+  locate: {
+    fill: false,
+    nodes: [
+      ["circle", { cx: 12, cy: 12, r: 6.3 }],
+      ["circle", { cx: 12, cy: 12, r: 1.4 }],
+      ["path", { d: "M12 2.9v3.2" }],
+      ["path", { d: "M12 17.9v3.2" }],
+      ["path", { d: "M2.9 12h3.2" }],
+      ["path", { d: "M17.9 12h3.2" }],
+    ],
+  },
+  chevronsRight: {
+    fill: false,
+    nodes: [
+      ["path", { d: "m6.8 6.2 5.8 5.8-5.8 5.8" }],
+      ["path", { d: "m13.4 6.2 5.8 5.8-5.8 5.8" }],
+    ],
+  },
+  chevronsLeft: {
+    fill: false,
+    nodes: [
+      ["path", { d: "m10.6 6.2-5.8 5.8 5.8 5.8" }],
+      ["path", { d: "m17.2 6.2-5.8 5.8 5.8 5.8" }],
+    ],
+  },
+  expand: {
+    fill: false,
+    nodes: [["path", { d: "m6.5 9.5 5.5 5.5 5.5-5.5" }]],
+  },
+  detach: {
+    fill: false,
+    nodes: [
+      ["rect", { x: 3.2, y: 5.2, width: 11.5, height: 14.3, rx: 2.2 }],
+      ["path", { d: "M15.5 4.5H20V9" }],
+      ["path", { d: "m20 4.5-6.6 6.6" }],
+    ],
+  },
+};
+
+export const PLAY_MODES = [
+  { id: "list", label: "列表循环", icon: "repeat" },
+  { id: "sequential", label: "顺序播放", icon: "sequential" },
+  { id: "random", label: "随机播放", icon: "shuffle" },
+  { id: "single", label: "单曲循环", icon: "repeatOne" },
+];
+
+/**
+ * 生成侧栏 UI 组件。env = { ctx, settings, vue, openLyricsPage, windowMode }。
+ * ctx 只需要 player / playlist / lyrics / toast 四块能力。
+ */
+export function createSidebarUI(env) {
+  const ctx = env.ctx;
+  const settings = env.settings;
+  const vue = env.vue || {};
+  const windowMode = Boolean(env.windowMode);
+  const {
+    h,
+    defineComponent,
+    ref,
+    reactive,
+    computed,
+    watch,
+    nextTick,
+    onMounted,
+    onBeforeUnmount,
+  } = vue;
+
+  const openLyricsPage = typeof env.openLyricsPage === "function" ? env.openLyricsPage : () => {};
+  const readCurrentTrack = () => ctx.player.currentTrack?.value ?? null;
+
+  const renderIcon = (name, size = 20, strokeWidth = 1.8) => {
+    const def = ICONS[name] || ICONS.music;
+    return h(
+      "svg",
+      {
+        class: "ers-icon",
+        width: size,
+        height: size,
+        viewBox: "0 0 24 24",
+        fill: def.fill ? "currentColor" : "none",
+        stroke: def.fill ? "none" : "currentColor",
+        "stroke-width": def.fill ? undefined : strokeWidth,
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        "aria-hidden": "true",
+        focusable: "false",
+      },
+      def.nodes.map(([tag, attrs]) => h(tag, attrs)),
+    );
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* 共享歌词数据：主侧栏歌词条、歌词面板、折叠窄条共用                    */
+  /* ------------------------------------------------------------------ */
+
+  const lyricSnapshot = ref(null);
+  const viewState = reactive({
+    panel: settings.panelView === "lyrics" ? "lyrics" : "queue",
+    jumpOverride: -1,
+    followNonce: 0,
+  });
+  let lyricsDisposed = false;
+  let lyricSubStop = null;
+  let jumpTimer = 0;
+
+  const trackKey = computed(() => {
+    const track = readCurrentTrack();
+    return toId(track?.id) || toId(track?.hash) || toId(ctx.player.currentTrackId?.value) || "";
+  });
+  const trackIds = computed(() => {
+    const track = readCurrentTrack();
+    const candidates = [
+      toId(ctx.player.currentTrackId?.value),
+      toId(track?.id),
+      toId(track?.hash),
+      toId(track?.mixSongId),
+      toId(track?.songId),
+      toId(track?.sourceId),
+    ];
+    return new Set(candidates.filter(Boolean).map((value) => value.toLowerCase()));
+  });
+
+  const loadLyricSnapshot = async () => {
+    try {
+      const snapshot = await ctx.lyrics?.getSnapshot?.();
+      if (!lyricsDisposed && snapshot) lyricSnapshot.value = snapshot;
+    } catch (error) {
+      console.warn("[echo-right-sidebar] 读取歌词失败", error);
+    }
+  };
+  void loadLyricSnapshot();
+
+  try {
+    const stop = ctx.lyrics?.onSnapshot?.((snapshot) => {
+      if (!lyricsDisposed && snapshot) lyricSnapshot.value = snapshot;
+    });
+    if (typeof stop === "function") lyricSubStop = stop;
+  } catch (error) {
+    console.warn("[echo-right-sidebar] 订阅歌词失败", error);
+  }
+
+  const stopTrackWatch = watch(trackKey, () => {
+    if (!readCurrentTrack()) {
+      lyricSnapshot.value = null;
+      return;
+    }
+    void loadLyricSnapshot();
+  });
+
+  const matchedLyric = computed(() => {
+    const snapshot = lyricSnapshot.value;
+    if (!snapshot || !Array.isArray(snapshot.lines)) return null;
+    const id = toId(snapshot.trackId).toLowerCase();
+    if (!id) return snapshot.tips || snapshot.revision ? snapshot : null;
+    return trackIds.value.has(id) ? snapshot : null;
+  });
+
+  const lines = computed(() =>
+    matchedLyric.value && Array.isArray(matchedLyric.value.lines) ? matchedLyric.value.lines : [],
+  );
+
+  const hasTrack = computed(() => Boolean(readCurrentTrack()));
+
+  const isLoading = computed(() => {
+    if (!hasTrack.value) return false;
+    if (lyricSnapshot.value?.isLoading) return true;
+    return !matchedLyric.value;
+  });
+
+  const activeIndex = computed(() => {
+    const snapshot = matchedLyric.value;
+    if (!snapshot || lines.value.length === 0) return -1;
+    if (viewState.jumpOverride >= 0 && viewState.jumpOverride < lines.value.length) {
+      return viewState.jumpOverride;
+    }
+    const current = Number(snapshot.currentIndex);
+    if (Number.isInteger(current) && current >= 0 && current < lines.value.length) return current;
+
+    const now = Number(ctx.player.currentTime?.value);
+    if (!Number.isFinite(now) || now < 0) return -1;
+    let found = -1;
+    for (let index = 0; index < lines.value.length; index += 1) {
+      const time = Number(lines.value[index]?.time);
+      if (!Number.isFinite(time)) continue;
+      if (time <= now + 0.05) found = index;
+      else break;
+    }
+    return found >= 0 ? found : 0;
+  });
+
+  const statusText = computed(() => {
+    if (!hasTrack.value) return "播放歌曲后显示歌词";
+    if (isLoading.value) return "歌词加载中…";
+    const tips = String(matchedLyric.value?.tips || "").trim();
+    if (tips && tips !== "歌词已加载" && tips !== "暂无歌词") return tips;
+    return "暂无歌词";
+  });
+
+  const activeLineText = computed(() => {
+    const line = lines.value[activeIndex.value];
+    return line ? String(line.text ?? "").trim() : "";
+  });
+
+  const setPanel = (panel) => {
+    const next = panel === "lyrics" ? "lyrics" : "queue";
+    viewState.panel = next;
+    if (settings.panelView !== next) settings.panelView = next;
+  };
+  const togglePanel = () => setPanel(viewState.panel === "lyrics" ? "queue" : "lyrics");
+  const stopPanelWatch = watch(
+    () => settings.panelView,
+    (value) => {
+      const next = value === "lyrics" ? "lyrics" : "queue";
+      if (viewState.panel !== next) viewState.panel = next;
+    },
+  );
+
+  const jumpToLyric = (index) => {
+    const line = lines.value[index];
+    if (!line) return;
+    const time = Number(line.time);
+    if (!Number.isFinite(time)) return;
+    viewState.jumpOverride = index;
+    if (jumpTimer) clearTimeout(jumpTimer);
+    jumpTimer = setTimeout(() => {
+      jumpTimer = 0;
+      viewState.jumpOverride = -1;
+    }, 1600);
+    viewState.followNonce += 1;
+    try {
+      const result = ctx.player.seek?.(Math.max(0, time));
+      if (result && typeof result.catch === "function") {
+        result.catch((error) => console.warn("[echo-right-sidebar] 歌词跳转失败", error));
+      }
+    } catch (error) {
+      console.warn("[echo-right-sidebar] 歌词跳转失败", error);
+    }
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* 氛围背景                                                            */
+  /* ------------------------------------------------------------------ */
+
+  const AmbientBackdrop = defineComponent({
+    name: "EchoRightSidebarAmbient",
+    setup() {
+      const failed = ref(false);
+      const coverUrl = computed(() => getCoverUrl(readCurrentTrack()));
+      watch(coverUrl, () => {
+        failed.value = false;
+      });
+      return () =>
+        h("div", { class: "ers-ambient", "aria-hidden": "true" }, [
+          coverUrl.value && !failed.value && settings.coverBackdropBlur !== false
+            ? h("img", {
+                class: "ers-ambient-img",
+                src: coverUrl.value,
+                alt: "",
+                draggable: false,
+                onError: () => {
+                  failed.value = true;
+                },
+              })
+            : null,
+        ]);
+    },
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* 歌词窗口：三行歌词条（strip）与完整歌词面板（panel）                  */
+  /* ------------------------------------------------------------------ */
+
+  const LyricsWindow = defineComponent({
+    name: "EchoRightSidebarLyrics",
+    props: { variant: { type: String, default: "strip" } },
+    setup(props) {
+      const isPanel = props.variant === "panel";
+      const viewportEl = ref(null);
+      const viewportPad = ref(0);
+      const browsing = ref(false);
+      const keyboardIndex = ref(-1);
+      const keyboardActive = ref(false);
+      let browseTimer = 0;
+      let programmaticUntil = 0;
+      let resizeObserver = null;
+
+      const hasLines = computed(() => lines.value.length > 0);
+      const rowHeight = computed(() =>
+        Math.max(16, Math.round(Number(settings.lyricsFontSize) * Number(settings.lyricsLineHeight))),
+      );
+
+      const activeLine = computed(() => lines.value[activeIndex.value] || null);
+      const activeTranslation = computed(() => {
+        if (!settings.lyricsTranslation) return "";
+        return String(activeLine.value?.translated ?? "").trim();
+      });
+      const activeRomanization = computed(() => {
+        if (!settings.lyricsRomanization) return "";
+        return String(activeLine.value?.romanized ?? "").trim();
+      });
+
+      const clearBrowseTimer = () => {
+        if (browseTimer) {
+          clearTimeout(browseTimer);
+          browseTimer = 0;
+        }
+      };
+
+      const measure = () => {
+        const el = viewportEl.value;
+        if (!el || el.clientHeight <= 0) return;
+        viewportPad.value = Math.max(0, Math.round(el.clientHeight / 2));
+      };
+
+      const scrollToIndex = (index, smooth = true) => {
+        if (!isPanel) return;
+        const el = viewportEl.value;
+        if (!el) return;
+        const nodes = el.querySelectorAll(".ers-lyric-line");
+        const node = nodes[index < 0 ? 0 : Math.min(index, nodes.length - 1)];
+        if (!node) return;
+        // 面板里的歌词行因为翻译 / 罗马音而高度不一，用真实 DOM 位置居中
+        const target = Math.max(0, node.offsetTop - (el.clientHeight - node.offsetHeight) / 2);
+        programmaticUntil = Date.now() + 800;
+        try {
+          el.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
+        } catch {
+          el.scrollTop = target;
+        }
+      };
+
+      const markBrowsing = () => {
+        browsing.value = true;
+        clearBrowseTimer();
+        browseTimer = setTimeout(() => {
+          browseTimer = 0;
+          browsing.value = false;
+        }, 5000);
+      };
+
+      watch(browsing, (value) => {
+        if (isPanel && !value) scrollToIndex(activeIndex.value, true);
+      });
+
+      watch(activeIndex, (value) => {
+        if (isPanel && !browsing.value && value >= 0) scrollToIndex(value, true);
+      });
+
+      watch(
+        () => viewState.followNonce,
+        () => {
+          browsing.value = false;
+          clearBrowseTimer();
+          if (isPanel) scrollToIndex(activeIndex.value, true);
+        },
+      );
+
+      watch(hasLines, () => {
+        void nextTick(() => {
+          if (!isPanel) return;
+          measure();
+          scrollToIndex(activeIndex.value, false);
+        });
+      });
+
+      watch(
+        () => [
+          settings.lyricsFontSize,
+          settings.lyricsLineHeight,
+          settings.lyricsTranslation,
+          settings.lyricsRomanization,
+        ],
+        () => {
+          void nextTick(() => {
+            if (!isPanel) return;
+            measure();
+            if (!browsing.value) scrollToIndex(activeIndex.value, false);
+          });
+        },
+      );
+
+      onMounted(() => {
+        if (!isPanel) return;
+        measure();
+        if (typeof ResizeObserver !== "undefined" && viewportEl.value) {
+          resizeObserver = new ResizeObserver(() => {
+            measure();
+            if (!browsing.value) scrollToIndex(activeIndex.value, false);
+          });
+          resizeObserver.observe(viewportEl.value);
+        }
+        void nextTick(() => {
+          measure();
+          scrollToIndex(activeIndex.value, false);
+        });
+      });
+
+      onBeforeUnmount(() => {
+        clearBrowseTimer();
+        if (resizeObserver) {
+          resizeObserver.disconnect();
+          resizeObserver = null;
+        }
+      });
+
+      // v2.3：三行小歌词不再响应滚轮；滚轮浏览全部歌词只保留在完整歌词面板。
+      const onWheel = (event) => {
+        if (!isPanel || !hasLines.value) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const el = viewportEl.value;
+        if (!el) return;
+        let delta = Number(event.deltaY) || 0;
+        if (event.deltaMode === 1) delta *= rowHeight.value;
+        else if (event.deltaMode === 2) delta *= el.clientHeight;
+        el.scrollTop += delta;
+        markBrowsing();
+      };
+
+      const onScroll = () => {
+        if (!isPanel) return;
+        if (Date.now() < programmaticUntil) return;
+        markBrowsing();
+      };
+
+      const commitJump = (index) => {
+        if (!Number.isInteger(index) || index < 0 || index >= lines.value.length) return;
+        jumpToLyric(index);
+      };
+
+      const onLineClick = (event, index) => {
+        event.stopPropagation();
+        if (settings.lyricJumpMode === "single") commitJump(index);
+      };
+
+      const onLineDblClick = (event, index) => {
+        event.stopPropagation();
+        if (settings.lyricJumpMode === "double") commitJump(index);
+      };
+
+      // v2.3.1：三行小歌词与封面一致——整条点按只展开下方歌词面板，不再按句跳转。
+      const onLyricsClick = () => {
+        if (isPanel) return;
+        togglePanel();
+      };
+
+      const moveKeyboard = (delta) => {
+        const count = lines.value.length;
+        if (!count) return;
+        let next = keyboardIndex.value;
+        if (next < 0 || next >= count) next = activeIndex.value >= 0 ? activeIndex.value : 0;
+        next = clamp(next + delta, 0, count - 1);
+        keyboardIndex.value = next;
+        markBrowsing();
+        scrollToIndex(next, true);
+      };
+
+      const onViewportKeydown = (event) => {
+        if (!hasLines.value) return;
+        let handled = true;
+        if (event.key === "ArrowDown") moveKeyboard(1);
+        else if (event.key === "ArrowUp") moveKeyboard(-1);
+        else if (event.key === "PageDown") moveKeyboard(3);
+        else if (event.key === "PageUp") moveKeyboard(-3);
+        else if (event.key === "Home") {
+          keyboardIndex.value = 0;
+          markBrowsing();
+          scrollToIndex(0, true);
+        } else if (event.key === "End") {
+          keyboardIndex.value = lines.value.length - 1;
+          markBrowsing();
+          scrollToIndex(lines.value.length - 1, true);
+        } else if (event.key === "Enter" || event.key === " ") {
+          commitJump(keyboardIndex.value);
+        } else if (event.key === "Escape") {
+          browsing.value = false;
+          clearBrowseTimer();
+        } else handled = false;
+        if (handled) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      };
+
+      return () => {
+        const current = activeIndex.value;
+        const has = hasLines.value;
+        const count = lines.value.length;
+
+        const lineNodes = lines.value.map((line, index) => {
+          const text = String(line?.text ?? "").trim() || " ";
+          const time = Number(line?.time);
+          const active = index === current;
+          const keyboard = keyboardActive.value && keyboardIndex.value === index;
+          const timeLabel = Number.isFinite(time) ? formatTime(time) : "";
+          const translation = isPanel && settings.lyricsTranslation ? String(line?.translated ?? "").trim() : "";
+          const romanization = isPanel && settings.lyricsRomanization ? String(line?.romanized ?? "").trim() : "";
+          const children = [h("span", { class: "ers-lyric-text" }, text)];
+          if (translation) {
+            children.push(h("span", { class: "ers-lyric-translation" }, translation));
+          }
+          if (romanization) {
+            children.push(h("span", { class: "ers-lyric-romanization" }, romanization));
+          }
+          if (timeLabel) {
+            children.push(h("span", { class: "ers-lyric-time", "aria-hidden": "true" }, timeLabel));
+          }
+          return h(
+            "div",
+            {
+              key: `lyric-${index}`,
+              class: classNames(
+                "ers-lyric-line",
+                active && "is-active",
+                keyboard && "is-keyboard",
+                translation && "has-translation",
+                romanization && "has-romanization",
+              ),
+              "data-ers-lyric-index": index,
+              "data-ers-lyric-time": timeLabel,
+              // 只有完整歌词面板中的行才可点按跳句；三行条的行只是展示，点按冒泡到整条去展开面板。
+              role: isPanel ? "button" : undefined,
+              tabindex: isPanel ? -1 : undefined,
+              "aria-label": isPanel ? (timeLabel ? `${text}，${timeLabel}` : text) : undefined,
+              onClick: isPanel ? (event) => onLineClick(event, index) : undefined,
+              onDblclick: isPanel ? (event) => onLineDblClick(event, index) : undefined,
+            },
+            children,
+          );
+        });
+
+        const trackStyle = isPanel
+          ? { paddingTop: `${viewportPad.value}px`, paddingBottom: `${viewportPad.value}px` }
+          : { transform: `translateY(${(1 - (current >= 0 ? current : 0)) * rowHeight.value}px)` };
+
+        const viewport = h(
+          "div",
+          {
+            ref: viewportEl,
+            class: classNames("ers-lyrics-viewport", isPanel && "ers-lyrics-viewport--panel"),
+            tabindex: isPanel && has ? 0 : -1,
+            role: "group",
+            "aria-label": isPanel
+              ? "完整歌词，滚轮浏览，方向键选择，回车跳转到该句"
+              : "歌词，点击展开下方完整歌词面板",
+            onWheel: isPanel ? onWheel : undefined,
+            onScroll: isPanel ? onScroll : undefined,
+            onKeydown: isPanel ? onViewportKeydown : undefined,
+            onFocus: () => {
+              keyboardActive.value = true;
+              if (keyboardIndex.value < 0) keyboardIndex.value = activeIndex.value >= 0 ? activeIndex.value : 0;
+            },
+            onBlur: () => {
+              keyboardActive.value = false;
+            },
+          },
+          [
+            h(
+              "div",
+              {
+                key: `lyrics-${trackKey.value || "empty"}`,
+                class: "ers-lyrics-track",
+                "data-ers-lyric-active": String(current),
+                style: trackStyle,
+              },
+              lineNodes,
+            ),
+          ],
+        );
+
+        if (isPanel) {
+          return h(
+            "section",
+            {
+              class: "ers-queue ers-lyrics-panel",
+              "data-ers-lyrics-panel": "true",
+              "aria-label": "歌词面板",
+            },
+            [
+              h("div", { class: "ers-lyrics-panel-head" }, [
+                h("div", { class: "ers-lyrics-panel-heading" }, [
+                  h("span", { class: "ers-queue-title" }, "歌词"),
+                  h("span", { class: "ers-queue-count" }, has ? `${count} 句` : ""),
+                ]),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "ers-lyrics-back",
+                    title: "返回播放列表",
+                    "aria-label": "返回播放列表",
+                    onClick: (event) => {
+                      event.stopPropagation();
+                      setPanel("queue");
+                    },
+                  },
+                  [renderIcon("sequential", 14, 1.9), h("span", "播放列表")],
+                ),
+              ]),
+              has
+                ? viewport
+                : h("div", { class: "ers-lyrics-placeholder ers-lyrics-placeholder--panel" }, [
+                    renderIcon("lyrics", 16, 1.7),
+                    h("span", statusText.value),
+                  ]),
+            ],
+          );
+        }
+
+        if (!has) {
+          return h(
+            "div",
+            {
+              class: "ers-lyrics ers-lyrics--strip is-placeholder",
+              "data-ers-lyrics": "true",
+              role: "button",
+              tabindex: hasTrack.value ? 0 : -1,
+              title: "在下方查看歌词",
+              "aria-label": `${statusText.value}，点击在下方查看歌词`,
+              onClick: togglePanel,
+              onKeydown: (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  togglePanel();
+                }
+              },
+            },
+            [
+              h("div", { class: "ers-lyrics-placeholder" }, [
+                renderIcon("lyrics", 16, 1.7),
+                h("span", statusText.value),
+              ]),
+            ],
+          );
+        }
+
+        const subs = [];
+        if (activeTranslation.value) {
+          subs.push(
+            h("div", { class: "ers-lyrics-sub ers-lyrics-translation" }, activeTranslation.value),
+          );
+        }
+        if (activeRomanization.value) {
+          subs.push(
+            h("div", { class: "ers-lyrics-sub ers-lyrics-romanization" }, activeRomanization.value),
+          );
+        }
+
+        return h(
+          "div",
+          {
+            class: "ers-lyrics ers-lyrics--strip",
+            "data-ers-lyrics": "true",
+            role: "button",
+            tabindex: 0,
+            "aria-label": "展开下方完整歌词面板",
+            title: "查看完整歌词",
+            onClick: onLyricsClick,
+            onKeydown: (event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                event.stopPropagation();
+                onLyricsClick();
+              }
+            },
+          },
+          [viewport, subs.length > 0 ? h("div", { class: "ers-lyrics-subs" }, subs) : null],
+        );
+      };
+    },
+  });
+
+
+  /* ------------------------------------------------------------------ */
+  /* 正在播放                                                            */
+  /* ------------------------------------------------------------------ */
+
+  const NowPlaying = defineComponent({
+    name: "EchoRightSidebarNowPlaying",
+    props: { lyricsAutoHidden: { type: Boolean, default: false } },
+    setup(props) {
+      const coverFailed = ref(false);
+      const dragRatio = ref(null);
+      const hoverRatio = ref(null);
+      const progressEl = ref(null);
+      const volumeWrapEl = ref(null);
+      const volumeOpen = ref(false);
+      const prevVolume = ref(60);
+      let dragPointerId = null;
+
+      const track = computed(() => readCurrentTrack());
+      const hasTrack = computed(() => Boolean(track.value));
+      const trackKeyLocal = computed(() => toId(track.value?.id) || toId(track.value?.hash) || "");
+      const title = computed(() => (hasTrack.value ? songTitle(track.value) : "未在播放"));
+      const artist = computed(() => (hasTrack.value ? songArtist(track.value) : "挑一首歌开始吧"));
+      const coverUrl = computed(() => getCoverUrl(track.value));
+
+      watch(trackKeyLocal, () => {
+        coverFailed.value = false;
+        dragRatio.value = null;
+        hoverRatio.value = null;
+        dragPointerId = null;
+        volumeOpen.value = false;
+      });
+      watch(coverUrl, () => {
+        coverFailed.value = false;
+      });
+
+      const isPlaying = computed(() => Boolean(ctx.player.isPlaying?.value));
+      const playbackState = computed(() => {
+        const value = ctx.player.playbackState?.value;
+        return typeof value === "string" ? value : "";
+      });
+      const isLoading = computed(
+        () =>
+          Boolean(ctx.player.isLoading?.value) ||
+          playbackState.value === "loading" ||
+          playbackState.value === "buffering",
+      );
+
+      const currentTime = computed(() => {
+        const value = Number(ctx.player.currentTime?.value);
+        return Number.isFinite(value) && value > 0 ? value : 0;
+      });
+
+      const duration = computed(() => {
+        const live = Number(ctx.player.duration?.value);
+        if (Number.isFinite(live) && live > 0) return live;
+        const fallback = Number(track.value?.duration);
+        return Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
+      });
+
+      const safeCurrentTime = computed(() => {
+        if (duration.value <= 0) return 0;
+        return clamp(currentTime.value, 0, duration.value);
+      });
+
+      const progressRatio = computed(() => {
+        if (duration.value <= 0) return 0;
+        if (dragRatio.value !== null) return clamp(dragRatio.value, 0, 1);
+        return clamp(safeCurrentTime.value / duration.value, 0, 1);
+      });
+
+      const displayTime = computed(() => {
+        if (duration.value <= 0) return 0;
+        if (dragRatio.value !== null) return clamp(dragRatio.value, 0, 1) * duration.value;
+        return safeCurrentTime.value;
+      });
+
+      const tipRatio = computed(() => {
+        if (!hasTrack.value || duration.value <= 0) return null;
+        if (dragRatio.value !== null) return clamp(dragRatio.value, 0, 1);
+        if (hoverRatio.value !== null) return clamp(hoverRatio.value, 0, 1);
+        return null;
+      });
+
+      const canSeek = computed(() => hasTrack.value && duration.value > 0);
+
+      const volume = computed(() => {
+        const raw = Number(ctx.player.volume?.value);
+        return Number.isFinite(raw) ? clamp(raw, 0, 100) : 60;
+      });
+      const volumePercent = computed(() => Math.round(volume.value));
+      const isMuted = computed(() => volume.value <= 0);
+
+      watch(volume, (value) => {
+        if (value > 0) prevVolume.value = value;
+      });
+
+      const favoriteView = computed(() => {
+        try {
+          return ctx.player.favoriteState?.value ?? null;
+        } catch {
+          return null;
+        }
+      });
+      const isFavorite = computed(() => {
+        const view = favoriteView.value;
+        if (view) return Boolean(view.favorite);
+        return Boolean(ctx.player.isFavorite?.value);
+      });
+      const favoriteAvailable = computed(() => favoriteView.value?.available !== false);
+      const favoriteBusy = computed(() => {
+        const view = favoriteView.value;
+        return Boolean(view?.busy || view?.loading);
+      });
+
+      const playMode = computed(() => {
+        const current = String(ctx.player.playMode?.value || "");
+        return PLAY_MODES.find((mode) => mode.id === current) || PLAY_MODES[0];
+      });
+
+      const callSafely = (label, action, showToast = false) => {
+        try {
+          const result = action();
+          if (result && typeof result.catch === "function") {
+            result.catch((error) => {
+              console.warn(`[echo-right-sidebar] ${label}失败`, error);
+              if (showToast) ctx.toast?.danger?.(`${label}失败，请稍后重试`);
+            });
+          }
+          return result;
+        } catch (error) {
+          console.warn(`[echo-right-sidebar] ${label}失败`, error);
+          if (showToast) ctx.toast?.danger?.(`${label}失败，请稍后重试`);
+          return undefined;
+        }
+      };
+
+      const togglePlay = () => {
+        if (!hasTrack.value) return;
+        callSafely("播放操作", () => ctx.player.toggle?.());
+      };
+
+      const stepTrack = (direction) => {
+        if (!hasTrack.value) return;
+        callSafely(direction < 0 ? "上一首" : "下一首", () =>
+          direction < 0 ? ctx.player.prev?.() : ctx.player.next?.(),
+        );
+      };
+
+      const toggleFavorite = async () => {
+        if (!hasTrack.value || !favoriteAvailable.value || favoriteBusy.value) return;
+        try {
+          const result = ctx.player.toggleFavorite?.();
+          if (result && typeof result.then === "function") await result;
+        } catch (error) {
+          console.warn("[echo-right-sidebar] 收藏操作失败", error);
+          ctx.toast?.warning?.("收藏操作失败");
+        }
+      };
+
+      const cyclePlayMode = () => {
+        if (!hasTrack.value) return;
+        const index = PLAY_MODES.findIndex((mode) => mode.id === playMode.value.id);
+        const next = PLAY_MODES[(index + 1) % PLAY_MODES.length];
+        callSafely("切换播放模式", () => ctx.player.setPlayMode?.(next.id));
+      };
+
+      const setVolumeValue = (value) => {
+        if (!hasTrack.value) return;
+        const next = clamp(Math.round(Number(value) || 0), 0, 100);
+        callSafely("调节音量", () => ctx.player.setVolume?.(next));
+      };
+
+      const toggleMute = () => {
+        if (!hasTrack.value) return;
+        if (isMuted.value) {
+          setVolumeValue(prevVolume.value > 0 ? prevVolume.value : 60);
+        } else {
+          prevVolume.value = volume.value;
+          setVolumeValue(0);
+        }
+      };
+
+      const onVolumeWheel = (event) => {
+        if (!hasTrack.value) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const step = event.shiftKey ? 2 : 5;
+        const delta = event.deltaY < 0 ? step : -step;
+        setVolumeValue(volume.value + delta);
+      };
+
+      const onDocumentPointerDown = (event) => {
+        if (!volumeOpen.value) return;
+        const wrap = volumeWrapEl.value;
+        if (wrap && event.target instanceof Node && wrap.contains(event.target)) return;
+        volumeOpen.value = false;
+      };
+
+      const onDocumentKeyDown = (event) => {
+        if (event.key !== "Escape" || !volumeOpen.value) return;
+        volumeOpen.value = false;
+        const active = document.activeElement;
+        if (active && volumeWrapEl.value?.contains(active) && typeof active.blur === "function") {
+          active.blur();
+        }
+      };
+
+      onMounted(() => {
+        document.addEventListener("pointerdown", onDocumentPointerDown, true);
+        document.addEventListener("keydown", onDocumentKeyDown);
+      });
+
+      onBeforeUnmount(() => {
+        document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+        document.removeEventListener("keydown", onDocumentKeyDown);
+      });
+
+      const ratioFromEvent = (event) => {
+        const element = progressEl.value;
+        if (!element) return 0;
+        const rect = element.getBoundingClientRect();
+        if (rect.width <= 0) return 0;
+        return clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      };
+
+      const seekTo = (seconds) => {
+        if (!canSeek.value) return;
+        callSafely("跳转进度", () => ctx.player.seek?.(clamp(seconds, 0, duration.value)));
+      };
+
+      const seekToRatio = (ratio) => {
+        if (!canSeek.value) return;
+        seekTo(clamp(ratio, 0, 1) * duration.value);
+      };
+
+      const onProgressDown = (event) => {
+        if (!canSeek.value) return;
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        event.preventDefault();
+        dragPointerId = event.pointerId;
+        try {
+          event.currentTarget?.setPointerCapture?.(event.pointerId);
+        } catch {
+          /* 指针捕获不可用时仍可点击定位 */
+        }
+        const ratio = ratioFromEvent(event);
+        dragRatio.value = ratio;
+        hoverRatio.value = ratio;
+      };
+
+      const onProgressMove = (event) => {
+        if (!canSeek.value) return;
+        const ratio = ratioFromEvent(event);
+        hoverRatio.value = ratio;
+        if (dragRatio.value === null) return;
+        if (dragPointerId !== null && event.pointerId !== dragPointerId) return;
+        dragRatio.value = ratio;
+      };
+
+      const onProgressLeave = () => {
+        if (dragRatio.value === null) hoverRatio.value = null;
+      };
+
+      const finishDrag = (event, commit) => {
+        if (dragRatio.value === null) return;
+        const ratio = event && Number.isFinite(event.clientX) ? ratioFromEvent(event) : dragRatio.value;
+        const pointerId = dragPointerId;
+        dragRatio.value = null;
+        dragPointerId = null;
+        hoverRatio.value = null;
+        if (pointerId !== null) {
+          try {
+            event?.currentTarget?.releasePointerCapture?.(pointerId);
+          } catch {
+            /* ignore */
+          }
+        }
+        if (commit) seekToRatio(ratio);
+      };
+
+      const onProgressUp = (event) => finishDrag(event, true);
+      const onProgressCancel = (event) => finishDrag(event, false);
+
+      const onProgressKey = (event) => {
+        if (!canSeek.value) return;
+        const step = event.shiftKey ? 15 : 5;
+        let target = null;
+        if (event.key === "ArrowRight" || event.key === "ArrowUp") target = safeCurrentTime.value + step;
+        else if (event.key === "ArrowLeft" || event.key === "ArrowDown") target = safeCurrentTime.value - step;
+        else if (event.key === "Home") target = 0;
+        else if (event.key === "End") target = duration.value;
+        if (target === null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        seekTo(target);
+      };
+
+      const coverPanelLabel = computed(() =>
+        viewState.panel === "lyrics" ? "收起下方歌词，返回播放列表" : "在下方显示歌词",
+      );
+
+      return () => {
+        const trackAvailable = hasTrack.value;
+        const hasCover = Boolean(coverUrl.value) && !coverFailed.value;
+        const spinning = settings.rotateCover && isPlaying.value && trackAvailable;
+        const coverClass = classNames(
+          "ers-cover",
+          settings.rotateCover && "is-rotatable",
+          spinning && "is-spinning",
+          !hasCover && "is-fallback",
+        );
+        const progressPercent = progressRatio.value * 100;
+        const modeLabel = `播放模式：${playMode.value.label}`;
+        const tip = tipRatio.value;
+        const tipPercent = tip === null ? 0 : tip * 100;
+        const showLyrics = settings.lyricsVisible && !props.lyricsAutoHidden;
+
+        return h("section", { class: "ers-now", "aria-label": "正在播放" }, [
+          /* 封面：点击切换下方歌词 / 播放列表 */
+          h("div", { class: "ers-cover-stage" }, [
+            h(
+              "div",
+              {
+                key: `cover-${trackKeyLocal.value || "empty"}`,
+                class: coverClass,
+                role: trackAvailable ? "button" : undefined,
+                tabindex: trackAvailable ? 0 : undefined,
+                title: trackAvailable ? coverPanelLabel.value : "暂无播放歌曲",
+                "aria-label": trackAvailable ? coverPanelLabel.value : "暂无播放歌曲",
+                "data-ers-action": "cover-panel",
+                onClick: togglePanel,
+                onKeydown: (event) => {
+                  if (!trackAvailable) return;
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    togglePanel();
+                  }
+                },
+              },
+              [
+                hasCover
+                  ? h("img", {
+                      class: "ers-cover-img",
+                      src: coverUrl.value,
+                      alt: "",
+                      draggable: false,
+                      decoding: "async",
+                      onError: () => {
+                        coverFailed.value = true;
+                      },
+                    })
+                  : h("span", { class: "ers-cover-fallback" }, [renderIcon("music", 48, 1.6)]),
+              ],
+            ),
+          ]),
+
+          /* 歌名 / 歌手 */
+          h("div", { class: "ers-meta" }, [
+            h("div", { class: "ers-title", title: title.value }, title.value),
+            h("div", { class: "ers-artist", title: artist.value }, artist.value),
+          ]),
+
+          /* 三行歌词窗口 */
+          showLyrics ? h(LyricsWindow, { variant: "strip" }) : null,
+
+          /* 进度 */
+          h("div", { class: "ers-progress-block" }, [
+            h(
+              "div",
+              {
+                ref: progressEl,
+                class: classNames(
+                  "ers-progress",
+                  dragRatio.value !== null && "is-dragging",
+                  tip !== null && "is-hovering",
+                ),
+                role: "slider",
+                tabindex: canSeek.value ? 0 : -1,
+                "aria-label": "播放进度",
+                "aria-valuemin": 0,
+                "aria-valuemax": Math.max(1, Math.round(duration.value)),
+                "aria-valuenow": Math.round(displayTime.value),
+                "aria-valuetext": `${formatTime(displayTime.value)} / ${formatTime(duration.value)}`,
+                "aria-disabled": canSeek.value ? "false" : "true",
+                onPointerdown: onProgressDown,
+                onPointermove: onProgressMove,
+                onPointerleave: onProgressLeave,
+                onPointerup: onProgressUp,
+                onPointercancel: onProgressCancel,
+                onLostPointercapture: (event) => {
+                  if (dragRatio.value !== null) finishDrag(event, false);
+                },
+                onKeydown: onProgressKey,
+              },
+              [
+                tip !== null
+                  ? h(
+                      "div",
+                      {
+                        class: "ers-progress-tip",
+                        style: { left: `clamp(24px, ${tipPercent.toFixed(2)}%, calc(100% - 24px))` },
+                        "aria-hidden": "true",
+                      },
+                      formatTime(tip * duration.value),
+                    )
+                  : null,
+                h("div", { class: "ers-progress-track" }, [
+                  h("div", {
+                    class: "ers-progress-fill",
+                    style: { width: `${progressPercent}%` },
+                  }),
+                ]),
+                h("div", {
+                  class: "ers-progress-thumb",
+                  style: { left: `${progressPercent}%` },
+                }),
+              ],
+            ),
+            h("div", { class: "ers-times" }, [
+              h("span", formatTime(displayTime.value)),
+              h("span", formatTime(duration.value)),
+            ]),
+          ]),
+
+          /* 播放控制 */
+          h("div", { class: "ers-transport", role: "group", "aria-label": "播放控制" }, [
+            h(
+              "button",
+              {
+                type: "button",
+                class: "ers-btn ers-btn-step",
+                title: "上一首",
+                "aria-label": "上一首",
+                disabled: !trackAvailable,
+                onClick: () => stepTrack(-1),
+              },
+              [renderIcon("prev", 26, 2)],
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: classNames("ers-btn", "ers-btn-play", isLoading.value && "is-loading"),
+                title: isLoading.value ? "加载中" : isPlaying.value ? "暂停" : "播放",
+                "aria-label": isLoading.value ? "加载中" : isPlaying.value ? "暂停" : "播放",
+                "aria-busy": isLoading.value ? "true" : "false",
+                disabled: !trackAvailable,
+                onClick: togglePlay,
+              },
+              [
+                isLoading.value
+                  ? h("span", { class: "ers-spinner", "aria-hidden": "true" })
+                  : renderIcon(isPlaying.value ? "pause" : "play", 28),
+              ],
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "ers-btn ers-btn-step",
+                title: "下一首",
+                "aria-label": "下一首",
+                disabled: !trackAvailable,
+                onClick: () => stepTrack(1),
+              },
+              [renderIcon("next", 26, 2)],
+            ),
+          ]),
+
+          /* 快捷操作 */
+          h("div", { class: "ers-actions", role: "group", "aria-label": "快捷操作" }, [
+            h(
+              "button",
+              {
+                type: "button",
+                class: classNames("ers-btn", "ers-action-btn", "ers-action-fav", isFavorite.value && "is-active"),
+                title: isFavorite.value ? "取消喜欢" : "喜欢",
+                "aria-label": isFavorite.value ? "取消喜欢" : "喜欢",
+                "aria-pressed": isFavorite.value ? "true" : "false",
+                disabled: !trackAvailable || !favoriteAvailable.value || favoriteBusy.value,
+                onClick: toggleFavorite,
+              },
+              [renderIcon(isFavorite.value ? "heartFilled" : "heart", 21)],
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: classNames(
+                  "ers-btn",
+                  "ers-action-btn",
+                  playMode.value.id !== "list" && "is-active",
+                ),
+                title: modeLabel,
+                "aria-label": modeLabel,
+                disabled: !trackAvailable,
+                onClick: cyclePlayMode,
+              },
+              [renderIcon(playMode.value.icon, 20)],
+            ),
+            h(
+              "div",
+              {
+                ref: volumeWrapEl,
+                class: classNames("ers-volume-wrap", volumeOpen.value && "is-open"),
+                onWheel: onVolumeWheel,
+              },
+              [
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: classNames(
+                      "ers-btn",
+                      "ers-action-btn",
+                      "ers-action-volume",
+                      isMuted.value && "is-active",
+                    ),
+                    title: `音量 ${volumePercent.value}%（点击打开音量调节）`,
+                    "aria-label": `音量 ${volumePercent.value}%，点击打开音量调节`,
+                    "aria-expanded": volumeOpen.value ? "true" : "false",
+                    "aria-haspopup": "dialog",
+                    disabled: !trackAvailable,
+                    onClick: () => {
+                      volumeOpen.value = !volumeOpen.value;
+                    },
+                  },
+                  [renderIcon(isMuted.value ? "mute" : "speaker", 21)],
+                ),
+                h(
+                  "div",
+                  {
+                    class: "ers-volume-pop",
+                    role: "group",
+                    "aria-label": "音量调节",
+                    onClick: (event) => event.stopPropagation(),
+                  },
+                  [
+                    h("div", { class: "ers-volume-head" }, [
+                      h("span", { class: "ers-volume-label" }, "音量"),
+                      h("span", { class: "ers-volume-value" }, `${volumePercent.value}%`),
+                    ]),
+                    h("div", { class: "ers-volume-slider" }, [
+                      h("input", {
+                        class: "ers-volume-range",
+                        type: "range",
+                        min: 0,
+                        max: 100,
+                        step: 1,
+                        value: volumePercent.value,
+                        style: { "--ers-vol-pct": `${volumePercent.value}%` },
+                        "aria-label": "音量",
+                        title: "上下拖动或方向键调节音量",
+                        onInput: (event) => setVolumeValue(event.target.value),
+                        onChange: (event) => setVolumeValue(event.target.value),
+                        onKeydown: (event) => event.stopPropagation(),
+                        onKeyup: (event) => event.stopPropagation(),
+                      }),
+                    ]),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "ers-volume-mute",
+                        title: isMuted.value ? "取消静音" : "静音",
+                        "aria-label": isMuted.value ? "取消静音" : "静音",
+                        "aria-pressed": isMuted.value ? "true" : "false",
+                        onClick: toggleMute,
+                      },
+                      [renderIcon(isMuted.value ? "mute" : "speaker", 17)],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "ers-btn ers-action-btn",
+                title: "打开全屏歌词页",
+                "aria-label": "打开全屏歌词页",
+                "data-ers-action": "open-lyrics-page",
+                disabled: !trackAvailable,
+                onClick: openLyricsPage,
+              },
+              [renderIcon("lyrics", 21)],
+            ),
+            windowMode
+              ? null
+              : h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "ers-btn ers-action-btn",
+                    title: "分离为独立窗口",
+                    "aria-label": "分离为独立窗口",
+                    "data-ers-action": "detach",
+                    onClick: () => {
+                      settings.detached = true;
+                    },
+                  },
+                  [renderIcon("detach", 21)],
+                ),
+          ]),
+        ]);
+      };
+    },
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* 当前播放队列（含搜索、虚拟滚动、悬停详情）                            */
+  /* ------------------------------------------------------------------ */
+
+  const QueuePanel = defineComponent({
+    name: "EchoRightSidebarQueue",
+    setup() {
+      const listEl = ref(null);
+      const searchInputEl = ref(null);
+      const scrollTop = ref(0);
+      const viewportHeight = ref(600);
+      const pendingIndex = ref(-1);
+      const searchOpen = ref(false);
+      const searchQuery = ref("");
+      const failedCovers = reactive(new Set());
+      const hoverIndex = ref(-1);
+      const contextMenu = ref(null);
+      const detailSong = ref(null);
+      const queueMenuOpen = ref(false);
+      let pendingTimer = 0;
+      let resizeObserver = null;
+
+      const queue = computed(() => {
+        const active = ctx.playlist.activeQueue?.value;
+        if (active && Array.isArray(active.songs)) return active;
+        let songs = [];
+        try {
+          const result = ctx.playlist.getQueueSongs?.();
+          if (Array.isArray(result)) songs = result;
+        } catch {
+          songs = [];
+        }
+        return { id: "", title: "", songs };
+      });
+
+      const songs = computed(() => (Array.isArray(queue.value.songs) ? queue.value.songs : []));
+      const count = computed(() => songs.value.length);
+      const isPlaying = computed(() => Boolean(ctx.player.isPlaying?.value));
+
+      const playerTrackId = computed(() => {
+        const fromId = toId(ctx.player.currentTrackId?.value);
+        if (fromId) return fromId;
+        return toId(ctx.player.currentTrack?.value?.id);
+      });
+
+      const rawActiveIndex = computed(() => {
+        const q = queue.value;
+        const candidates = [playerTrackId.value, toId(q?.currentTrackId), toId(q?.currentTrack?.id)].filter(Boolean);
+        for (const id of candidates) {
+          const index = songs.value.findIndex((song) => rowMatchesId(song, id));
+          if (index >= 0) return index;
+        }
+        return -1;
+      });
+
+      const displayIndex = computed(() => {
+        if (pendingIndex.value >= 0 && pendingIndex.value < count.value) return pendingIndex.value;
+        return rawActiveIndex.value;
+      });
+
+      const searchActive = computed(() => searchQuery.value.trim().length > 0);
+
+      const entries = computed(() => {
+        const all = songs.value.map((song, index) => ({ song, index }));
+        const keyword = searchQuery.value.trim().toLowerCase();
+        if (!keyword) return all;
+        return all.filter(({ song }) => {
+          const haystack = [songTitle(song), songArtist(song), songAlbum(song)].join(" ").toLowerCase();
+          return haystack.includes(keyword);
+        });
+      });
+
+      const entryCount = computed(() => entries.value.length);
+      const activePos = computed(() => {
+        const target = displayIndex.value;
+        if (target < 0) return -1;
+        return entries.value.findIndex((entry) => entry.index === target);
+      });
+
+      const countLabel = computed(() => {
+        if (searchActive.value) return `${entryCount.value} / ${count.value} 首`;
+        return `${count.value} 首`;
+      });
+
+      const clearPendingTimer = () => {
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          pendingTimer = 0;
+        }
+      };
+
+      const clearPending = () => {
+        clearPendingTimer();
+        pendingIndex.value = -1;
+      };
+
+      const armPendingTimer = () => {
+        clearPendingTimer();
+        pendingTimer = setTimeout(() => {
+          pendingTimer = 0;
+          pendingIndex.value = -1;
+        }, 5000);
+      };
+
+      watch(rawActiveIndex, () => {
+        if (pendingIndex.value >= 0) clearPending();
+      });
+
+      const isVirtual = computed(() => entryCount.value > VIRTUALIZE_AFTER);
+      const windowSize = computed(() =>
+        Math.max(24, Math.ceil(viewportHeight.value / ROW_HEIGHT) + VIRTUAL_OVERSCAN * 2 + 6),
+      );
+
+      const renderStart = computed(() => {
+        if (!isVirtual.value) return 0;
+        const first = Math.floor(scrollTop.value / ROW_HEIGHT) - VIRTUAL_OVERSCAN;
+        return clamp(first, 0, Math.max(0, entryCount.value - windowSize.value));
+      });
+
+      const renderEnd = computed(() => {
+        if (!isVirtual.value) return entryCount.value;
+        return Math.min(entryCount.value, renderStart.value + windowSize.value);
+      });
+
+      const renderedItems = computed(() => entries.value.slice(renderStart.value, renderEnd.value));
+
+      const showLocatePill = computed(() => {
+        if (count.value <= 0 || displayIndex.value < 0) return false;
+        const pos = activePos.value;
+        if (pos < 0) return true;
+        const rowTop = pos * ROW_HEIGHT;
+        const viewTop = scrollTop.value;
+        const viewBottom = viewTop + viewportHeight.value;
+        return !(rowTop >= viewTop - 1 && rowTop + ROW_HEIGHT <= viewBottom + 1);
+      });
+
+      const clearHover = () => {
+        hoverIndex.value = -1;
+      };
+
+      const closeMenus = () => {
+        contextMenu.value = null;
+        queueMenuOpen.value = false;
+      };
+
+      const measureViewport = () => {
+        const element = listEl.value;
+        if (element && element.clientHeight > 0) viewportHeight.value = element.clientHeight;
+      };
+
+      const scrollToPosition = (position) => {
+        if (position < 0) return;
+        void nextTick(() => {
+          const element = listEl.value;
+          if (!element || position < 0 || position >= entryCount.value) return;
+
+          const rowTop = position * ROW_HEIGHT;
+          const rowHeight = ROW_HEIGHT;
+          const viewTop = element.scrollTop;
+          const viewBottom = viewTop + element.clientHeight;
+          const fullyVisible = rowTop >= viewTop - 1 && rowTop + rowHeight <= viewBottom + 1;
+          if (fullyVisible) return;
+
+          const maxScroll = Math.max(0, element.scrollHeight - element.clientHeight);
+          const target = clamp(rowTop - (element.clientHeight - rowHeight) / 2, 0, maxScroll);
+          // 使用即时滚动而不是平滑滚动：窗口失焦/被遮挡时浏览器会暂停平滑滚动，
+          // 即时定位能确保当前歌曲在任何情况下都立刻进入可视区域。
+          try {
+            element.scrollTo({ top: target, behavior: "auto" });
+          } catch {
+            element.scrollTop = target;
+          }
+          scrollTop.value = element.scrollTop;
+        });
+      };
+
+      const scrollToActive = () => {
+        const target = activePos.value >= 0 ? activePos.value : -1;
+        scrollToPosition(target);
+      };
+
+      watch(activePos, (next) => {
+        if (next >= 0) scrollToPosition(next);
+      });
+
+      watch(
+        [() => queue.value.id, count],
+        () => {
+          clearPending();
+          clearHover();
+          closeMenus();
+          detailSong.value = null;
+          scrollTop.value = 0;
+          if (listEl.value) listEl.value.scrollTop = 0;
+          void nextTick(() => {
+            measureViewport();
+            scrollToActive();
+          });
+        },
+        { flush: "post" },
+      );
+
+      watch(searchQuery, () => {
+        clearHover();
+        scrollTop.value = 0;
+        if (listEl.value) listEl.value.scrollTop = 0;
+        void nextTick(() => {
+          measureViewport();
+          if (activePos.value >= 0) scrollToPosition(activePos.value);
+        });
+      });
+
+      const onScroll = (event) => {
+        clearHover();
+        scrollTop.value = event.currentTarget?.scrollTop || 0;
+      };
+
+      onMounted(() => {
+        measureViewport();
+        void nextTick(() => scrollToActive());
+        if (typeof ResizeObserver !== "undefined" && listEl.value) {
+          resizeObserver = new ResizeObserver(() => measureViewport());
+          resizeObserver.observe(listEl.value);
+        }
+        window.addEventListener("resize", clearHover);
+        document.addEventListener("pointerdown", onDocumentPointerDown, true);
+        document.addEventListener("keydown", onDocumentKeydown);
+      });
+
+      onBeforeUnmount(() => {
+        clearPendingTimer();
+        clearHover();
+        document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+        document.removeEventListener("keydown", onDocumentKeydown);
+        if (resizeObserver) {
+          resizeObserver.disconnect();
+          resizeObserver = null;
+        }
+        window.removeEventListener("resize", clearHover);
+      });
+
+      const toggleSearch = () => {
+        searchOpen.value = !searchOpen.value;
+        if (!searchOpen.value) {
+          searchQuery.value = "";
+          return;
+        }
+        void nextTick(() => {
+          searchInputEl.value?.focus?.();
+        });
+      };
+
+      const clearSearch = () => {
+        searchQuery.value = "";
+        void nextTick(() => {
+          searchInputEl.value?.focus?.();
+        });
+      };
+
+      const locateActive = () => {
+        if (rawActiveIndex.value < 0) return;
+        if (searchOpen.value || searchQuery.value) {
+          searchOpen.value = false;
+          searchQuery.value = "";
+        }
+        void nextTick(() => {
+          measureViewport();
+          const pos = entries.value.findIndex((entry) => entry.index === rawActiveIndex.value);
+          if (pos >= 0) scrollToPosition(pos);
+        });
+      };
+
+      const queueId = computed(() => toId(queue.value?.id));
+
+      const queues = computed(() => {
+        try {
+          const list = ctx.playlist.queues?.value;
+          return Array.isArray(list) ? list.filter((item) => item && (item.id || item.queueId)) : [];
+        } catch {
+          return [];
+        }
+      });
+
+      const queueCountOf = (item) => {
+        const value = Number(item?.songCount ?? item?.songs?.length ?? 0);
+        return Number.isFinite(value) ? value : 0;
+      };
+
+      const copyToClipboard = async (text) => {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+            return true;
+          }
+        } catch {
+          /* fall back below */
+        }
+        try {
+          const area = document.createElement("textarea");
+          area.value = text;
+          area.setAttribute("readonly", "");
+          area.style.position = "fixed";
+          area.style.opacity = "0";
+          document.body.appendChild(area);
+          area.select();
+          const ok = document.execCommand("copy");
+          area.remove();
+          return ok;
+        } catch {
+          return false;
+        }
+      };
+
+      const callPlaylistAction = async (label, action) => {
+        try {
+          await Promise.resolve(action());
+        } catch (error) {
+          console.warn(`[echo-right-sidebar] ${label}失败`, error);
+          ctx.toast?.danger?.(`${label}失败，请稍后重试`);
+        }
+      };
+
+      const openContextMenu = (event, song, index) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+        queueMenuOpen.value = false;
+        const x = Number(event?.clientX) || 0;
+        const y = Number(event?.clientY) || 0;
+        contextMenu.value = {
+          song,
+          index,
+          x: clamp(x, 8, Math.max(8, window.innerWidth - 196)),
+          y: clamp(y, 8, Math.max(8, window.innerHeight - 190)),
+        };
+      };
+
+      const closeContextMenu = () => {
+        contextMenu.value = null;
+      };
+
+      const handlePlayNext = async () => {
+        const menu = contextMenu.value;
+        if (!menu) return;
+        closeContextMenu();
+        await callPlaylistAction("下一首播放", () => ctx.playlist.playNext?.(menu.song));
+      };
+
+      const handleRemoveFromQueue = async () => {
+        const menu = contextMenu.value;
+        if (!menu) return;
+        closeContextMenu();
+        if (menu.index === rawActiveIndex.value) return;
+        await callPlaylistAction("从队列移除", () => {
+          const id = toId(menu.song?.id);
+          if (!id) throw new Error("歌曲 ID 为空");
+          return ctx.playlist.remove?.(id, queueId.value || undefined);
+        });
+      };
+
+      const handleCopySong = async () => {
+        const menu = contextMenu.value;
+        if (!menu) return;
+        const text = `${songTitle(menu.song)} - ${songArtist(menu.song)}`;
+        closeContextMenu();
+        const ok = await copyToClipboard(text);
+        if (ok) ctx.toast?.success?.("已复制歌曲信息");
+        else ctx.toast?.warning?.("复制失败，请检查剪贴板权限");
+      };
+
+      const handleViewDetail = () => {
+        const menu = contextMenu.value;
+        if (!menu) return;
+        detailSong.value = menu.song;
+        closeContextMenu();
+      };
+
+      const onQueuePick = (item) => {
+        queueMenuOpen.value = false;
+        if (!item) return;
+        const targetId = toId(item.id ?? item.queueId);
+        if (!targetId || targetId === queueId.value) return;
+        void callPlaylistAction("切换播放列表", async () => {
+          // 其它播放队列的歌曲可能还按需存在存储里；先加载，否则队列为空。
+          try {
+            const ensure = ctx.playlist.store?.ensurePlaybackQueueSongsLoaded?.(targetId);
+            if (ensure && typeof ensure.then === "function") await ensure;
+          } catch (error) {
+            console.warn("[echo-right-sidebar] 加载播放列表失败", error);
+          }
+          await Promise.resolve(ctx.playlist.setActiveQueue?.(targetId));
+        });
+      };
+
+      const onRowContextMenu = (event, song, index) => {
+        openContextMenu(event, song, index);
+      };
+
+      const onDocumentPointerDown = (event) => {
+        if (!contextMenu.value && !queueMenuOpen.value) return;
+        const target = event.target;
+        if (target && typeof target.closest === "function") {
+          if (
+            target.closest(".ers-ctx-menu") ||
+            target.closest(".ers-queue-menu") ||
+            target.closest(".ers-queue-switch")
+          ) {
+            return;
+          }
+        }
+        closeMenus();
+      };
+
+      const onDocumentKeydown = (event) => {
+        if (event.key !== "Escape") return;
+        if (contextMenu.value || queueMenuOpen.value) closeMenus();
+        if (detailSong.value) detailSong.value = null;
+      };
+
+      const handleRowClick = async (song, index) => {
+        if (!song) return;
+
+        if (index === rawActiveIndex.value && pendingIndex.value < 0) {
+          callToggle();
+          return;
+        }
+        if (pendingIndex.value === index) return;
+
+        pendingIndex.value = index;
+        armPendingTimer();
+        try {
+          const sourceQueueId = toId(queue.value?.id);
+          const options = { autoPlay: true };
+          if (sourceQueueId) options.sourceQueueId = sourceQueueId;
+          const result = ctx.player.playTrack?.(String(song.id), options);
+          await Promise.resolve(result);
+        } catch (error) {
+          console.warn("[echo-right-sidebar] 切歌失败", error);
+          if (pendingIndex.value === index) clearPending();
+          ctx.toast?.danger?.("切歌失败，请稍后重试");
+        }
+      };
+
+      const callToggle = () => {
+        try {
+          const result = ctx.player.toggle?.();
+          if (result && typeof result.catch === "function") {
+            result.catch((error) => console.warn("[echo-right-sidebar] 播放操作失败", error));
+          }
+        } catch (error) {
+          console.warn("[echo-right-sidebar] 播放操作失败", error);
+        }
+      };
+
+      const onRowEnter = (event, song, index) => {
+        if (event.pointerType === "touch") return;
+        hoverIndex.value = index;
+      };
+
+      const onRowLeave = (event, index) => {
+        if (hoverIndex.value === index) hoverIndex.value = -1;
+      };
+
+      const renderRow = ({ song, index }) => {
+        const active = index === displayIndex.value;
+        const activePlaying = active && isPlaying.value;
+        const name = songTitle(song);
+        const artist = songArtist(song);
+        const cover = getCoverUrl(song);
+        const coverKey = `${index}|${cover}`;
+        const showCover = Boolean(cover) && !failedCovers.has(coverKey);
+        const showCoverSlot = settings.queueCover;
+        const hovered = hoverIndex.value === index;
+        const album = songAlbum(song);
+        const seconds = songDuration(song);
+        const rowTitle = active
+          ? `${name} - ${artist}（${activePlaying ? "正在播放，点击暂停" : "已暂停，点击继续"}）`
+          : `${name} - ${artist}`;
+
+        const metaParts = [artist];
+        if (album) metaParts.push(album);
+        if (seconds > 0) metaParts.push(formatTime(seconds));
+        const detailChildren = [
+          h("span", { class: "ers-row-detail-title" }, name),
+          h("span", { class: "ers-row-detail-meta" }, metaParts.join(" · ")),
+        ];
+        return h(
+          "button",
+          {
+            key: `${toId(queue.value?.id) || "queue"}:${toId(song.id) || index}:${index}`,
+            type: "button",
+            class: classNames(
+              "ers-row",
+              active && "is-active",
+              activePlaying && "is-playing",
+              !showCoverSlot && "is-no-cover",
+            ),
+            role: "listitem",
+            "data-queue-index": index,
+            "aria-current": active ? "true" : undefined,
+            "aria-label": rowTitle,
+            onClick: () => {
+              void handleRowClick(song, index);
+            },
+            onPointerenter: (event) => onRowEnter(event, song, index),
+            onPointerleave: (event) => onRowLeave(event, index),
+            onContextmenu: (event) => onRowContextMenu(event, song, index),
+          },
+          hovered
+            ? [
+                h(
+                  "span",
+                  {
+                    class: "ers-row-detail",
+                    "data-ers-row-detail": String(index),
+                  },
+                  detailChildren,
+                ),
+              ]
+            : [
+                h("span", { class: "ers-row-index", "aria-hidden": "true" }, String(index + 1)),
+                showCoverSlot
+                  ? h(
+                      "span",
+                      { class: "ers-row-cover", "aria-hidden": "true" },
+                      showCover
+                        ? h("img", {
+                            class: "ers-row-cover-img",
+                            src: cover,
+                            alt: "",
+                            loading: "lazy",
+                            decoding: "async",
+                            draggable: false,
+                            onError: () => {
+                              failedCovers.add(coverKey);
+                            },
+                          })
+                        : h("span", { class: "ers-row-cover-fallback" }, [renderIcon("music", 16, 1.7)]),
+                    )
+                  : null,
+                h("span", { class: "ers-row-text" }, [
+                  h("span", { class: "ers-row-title" }, name),
+                  h("span", { class: "ers-row-artist" }, artist),
+                ]),
+                activePlaying
+                  ? h("span", { class: "ers-row-bars", "aria-hidden": "true" }, [h("i"), h("i"), h("i")])
+                  : null,
+              ],
+        );
+      };
+
+      const renderContextMenu = () => {
+        const menu = contextMenu.value;
+        if (!menu) return null;
+        const item = (label, action, opts = {}) =>
+          h(
+            "button",
+            {
+              type: "button",
+              class: classNames("ers-ctx-item", opts.danger && "is-danger"),
+              role: "menuitem",
+              disabled: Boolean(opts.disabled),
+              title: opts.title || label,
+              onClick: (event) => {
+                event.stopPropagation();
+                if (opts.disabled) return;
+                void action();
+              },
+            },
+            [opts.icon ? renderIcon(opts.icon, 15, 1.9) : null, h("span", label)],
+          );
+        const isCurrent = menu.index === rawActiveIndex.value;
+        return h(
+          "div",
+          {
+            class: "ers-ctx-menu",
+            role: "menu",
+            "data-ers-context-menu": "true",
+            style: { left: `${menu.x}px`, top: `${menu.y}px` },
+            onClick: (event) => event.stopPropagation(),
+            onContextmenu: (event) => event.preventDefault(),
+          },
+          [
+            item("下一首播放", handlePlayNext, { icon: "play" }),
+            item("从队列移除", handleRemoveFromQueue, {
+              icon: "close",
+              danger: true,
+              disabled: isCurrent,
+              title: isCurrent ? "正在播放的歌曲不能从队列移除" : "从队列移除",
+            }),
+            item("查看歌曲详情", handleViewDetail, { icon: "search" }),
+            item("复制“歌名 - 歌手”", handleCopySong, { icon: "sequential" }),
+          ],
+        );
+      };
+
+      const renderQueueMenu = () => {
+        if (!queueMenuOpen.value) return null;
+        const list = queues.value;
+        if (!list.length) return null;
+        const currentId = String(queue.value?.id ?? "");
+        const activeItem = list.find((item) => String(item.id ?? item.queueId ?? "") === currentId);
+        const renderOption = (item) => {
+          const id = String(item.id ?? item.queueId ?? "");
+          const active = id === currentId;
+          return h(
+            "button",
+            {
+              type: "button",
+              class: classNames("ers-queue-menu-item", active && "is-active"),
+              role: "menuitemradio",
+              "aria-checked": active ? "true" : "false",
+              key: `queue-option-${id}`,
+              onClick: () => onQueuePick(item),
+            },
+            [
+              h("span", { class: "ers-queue-menu-title" }, String(item.title || "播放列表")),
+              h("span", { class: "ers-queue-menu-count" }, `${queueCountOf(item)} 首`),
+            ],
+          );
+        };
+        const options = [];
+        if (activeItem) options.push(renderOption(activeItem));
+        const rest = list.filter((item) => item !== activeItem);
+        if (rest.length > 0) {
+          options.push(h("div", { class: "ers-queue-menu-caption" }, "最近播放"));
+          for (const item of rest) options.push(renderOption(item));
+        }
+        return h(
+          "div",
+          {
+            class: "ers-queue-menu",
+            role: "menu",
+            "data-ers-queue-menu": "true",
+            onClick: (event) => event.stopPropagation(),
+          },
+          options,
+        );
+      };
+
+      const renderDetailDialog = () => {
+        const song = detailSong.value;
+        if (!song) return null;
+        const rows = [
+          h("div", { class: "ers-detail-row" }, [
+            h("span", { class: "ers-detail-label" }, "歌手"),
+            h("span", { class: "ers-detail-value" }, songArtist(song)),
+          ]),
+        ];
+        const album = songAlbum(song);
+        const seconds = songDuration(song);
+        if (album) {
+          rows.push(
+            h("div", { class: "ers-detail-row" }, [
+              h("span", { class: "ers-detail-label" }, "专辑"),
+              h("span", { class: "ers-detail-value" }, album),
+            ]),
+          );
+        }
+        if (seconds > 0) {
+          rows.push(
+            h("div", { class: "ers-detail-row" }, [
+              h("span", { class: "ers-detail-label" }, "时长"),
+              h("span", { class: "ers-detail-value" }, formatTime(seconds)),
+            ]),
+          );
+        }
+        return h(
+          "div",
+          {
+            class: "ers-detail-backdrop",
+            onClick: () => {
+              detailSong.value = null;
+            },
+          },
+          [
+            h(
+              "div",
+              {
+                class: "ers-detail-dialog",
+                role: "dialog",
+                "aria-modal": "true",
+                "aria-label": "歌曲详情",
+                onClick: (event) => event.stopPropagation(),
+              },
+              [
+                h("div", { class: "ers-detail-eyebrow" }, "歌曲详情"),
+                h("div", { class: "ers-detail-title" }, songTitle(song)),
+                ...rows,
+                h("div", { class: "ers-detail-actions" }, [
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "ers-detail-btn",
+                      onClick: async () => {
+                        const ok = await copyToClipboard(`${songTitle(song)} - ${songArtist(song)}`);
+                        if (ok) ctx.toast?.success?.("已复制歌曲信息");
+                      },
+                    },
+                    "复制信息",
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "ers-detail-btn is-primary",
+                      onClick: () => {
+                        detailSong.value = null;
+                      },
+                    },
+                    "关闭",
+                  ),
+                ]),
+              ],
+            ),
+          ],
+        );
+      };
+
+      return () => {
+        const all = renderedItems.value;
+        const topSpace = renderStart.value * ROW_HEIGHT;
+        const bottomSpace = Math.max(0, (entryCount.value - renderEnd.value) * ROW_HEIGHT);
+        const trimmedQuery = searchQuery.value.trim();
+
+        return h(
+          "section",
+          {
+            class: classNames("ers-queue", showLocatePill.value && "has-locate-pill"),
+            "aria-label": "当前播放队列",
+          },
+          [
+            h("div", { class: "ers-queue-head" }, [
+              h("div", { class: "ers-queue-head-left" }, [
+                h(
+                  "span",
+                  { class: "ers-queue-title", title: queue.value?.title || "播放列表" },
+                  queue.value?.title || "播放列表",
+                ),
+                queues.value.length > 1
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "ers-queue-switch",
+                        title: "切换播放列表",
+                        "aria-label": "切换播放列表",
+                        "aria-haspopup": "menu",
+                        "aria-expanded": queueMenuOpen.value ? "true" : "false",
+                        onClick: (event) => {
+                          event.stopPropagation();
+                          contextMenu.value = null;
+                          queueMenuOpen.value = !queueMenuOpen.value;
+                        },
+                      },
+                      [renderIcon("expand", 12, 2.2)],
+                    )
+                  : null,
+                h("span", { class: "ers-queue-count", "data-ers-count": String(count.value) }, countLabel.value),
+              ]),
+              h("div", { class: "ers-queue-tools" }, [
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "ers-queue-tool",
+                    title: "查看歌词",
+                    "aria-label": "查看歌词",
+                    "data-ers-action": "show-lyrics",
+                    onClick: () => setPanel("lyrics"),
+                  },
+                  [renderIcon("lyrics", 16, 1.9)],
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: classNames("ers-queue-tool", searchOpen.value && "is-active"),
+                    title: searchOpen.value ? "收起搜索" : "搜索队列",
+                    "aria-label": searchOpen.value ? "收起搜索" : "搜索队列",
+                    "aria-expanded": searchOpen.value ? "true" : "false",
+                    onClick: toggleSearch,
+                  },
+                  [renderIcon(searchOpen.value ? "close" : "search", 16, 1.9)],
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "ers-queue-tool",
+                    title: "回到正在播放",
+                    "aria-label": "回到正在播放",
+                    disabled: rawActiveIndex.value < 0,
+                    onClick: locateActive,
+                  },
+                  [renderIcon("locate", 16, 1.9)],
+                ),
+              ]),
+            ]),
+            searchOpen.value
+              ? h("div", { class: "ers-search" }, [
+                  h("span", { class: "ers-search-icon", "aria-hidden": "true" }, [renderIcon("search", 14, 1.9)]),
+                  h("input", {
+                    ref: searchInputEl,
+                    class: "ers-search-input",
+                    type: "text",
+                    placeholder: "搜索歌曲或歌手",
+                    value: searchQuery.value,
+                    "aria-label": "搜索队列歌曲",
+                    autocomplete: "off",
+                    spellcheck: "false",
+                    onInput: (event) => {
+                      searchQuery.value = event.target.value;
+                    },
+                    onKeydown: (event) => {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        toggleSearch();
+                        return;
+                      }
+                      // 避免搜索时按键冒泡触发宿主全局快捷键（如空格播放/暂停）
+                      event.stopPropagation();
+                      if (event.key === "Enter") event.preventDefault();
+                    },
+                    onKeyup: (event) => event.stopPropagation(),
+                  }),
+                  searchQuery.value
+                    ? h(
+                        "button",
+                        {
+                          type: "button",
+                          class: "ers-search-clear",
+                          title: "清空搜索",
+                          "aria-label": "清空搜索",
+                          onClick: clearSearch,
+                        },
+                        [renderIcon("close", 13, 2.1)],
+                      )
+                    : null,
+                ])
+              : null,
+            h(
+              "div",
+              {
+                ref: listEl,
+                class: classNames("ers-queue-list", showLocatePill.value && "has-pill"),
+                role: "list",
+                "aria-label": "当前播放队列",
+                onScroll,
+              },
+              count.value === 0
+                ? [
+                    h("div", { class: "ers-empty" }, [
+                      renderIcon("music", 34, 1.6),
+                      h("div", { class: "ers-empty-title" }, "播放列表是空的"),
+                      h("div", { class: "ers-empty-desc" }, "播放歌曲后，队列会显示在这里"),
+                    ]),
+                  ]
+                : entryCount.value === 0
+                  ? [
+                      h("div", { class: "ers-empty ers-empty-search" }, [
+                        renderIcon("search", 28, 1.6),
+                        h("div", { class: "ers-empty-title" }, `没有找到“${trimmedQuery}”`),
+                        h("div", { class: "ers-empty-desc" }, "换个关键词试试，或清空搜索查看全部歌曲"),
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "ers-empty-action",
+                            onClick: clearSearch,
+                          },
+                          "清空搜索",
+                        ),
+                      ]),
+                    ]
+                  : [
+                      topSpace > 0
+                        ? h("div", { class: "ers-list-space", style: { height: `${topSpace}px` } })
+                        : null,
+                      ...all.map((item) => renderRow(item)),
+                      bottomSpace > 0
+                        ? h("div", { class: "ers-list-space", style: { height: `${bottomSpace}px` } })
+                        : null,
+                    ],
+            ),
+            renderContextMenu(),
+            renderQueueMenu(),
+            renderDetailDialog(),
+            showLocatePill.value
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "ers-locate-pill",
+                    title: "回到正在播放",
+                    "aria-label": "回到正在播放",
+                    onClick: locateActive,
+                  },
+                  [
+                    h("span", { class: "ers-locate-dot", "aria-hidden": "true" }),
+                    renderIcon("locate", 14, 2),
+                    "回到正在播放",
+                  ],
+                )
+              : null,
+          ],
+        );
+      };
+    },
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* 侧栏根组件（展开 / 折叠窄条 / 分界线）                                */
+  /* ------------------------------------------------------------------ */
+
+  const RightSidebar = defineComponent({
+    name: "EchoRightSidebar",
+    setup() {
+      const rootEl = ref(null);
+      const rootHeight = ref(0);
+      const railCoverFailed = ref(false);
+      const railTrack = computed(() => readCurrentTrack());
+      const railCover = computed(() => getCoverUrl(railTrack.value));
+      const railPlaying = computed(() => Boolean(ctx.player.isPlaying?.value));
+      const splitDrag = ref(null);
+      let resizeObserver = null;
+
+      watch(railCover, () => {
+        railCoverFailed.value = false;
+      });
+
+      const measureRoot = () => {
+        const el = rootEl.value;
+        if (el && el.clientHeight > 0) rootHeight.value = el.clientHeight;
+      };
+
+      onMounted(() => {
+        measureRoot();
+        if (typeof ResizeObserver !== "undefined" && rootEl.value) {
+          resizeObserver = new ResizeObserver(measureRoot);
+          resizeObserver.observe(rootEl.value);
+        }
+      });
+
+      onBeforeUnmount(() => {
+        if (resizeObserver) {
+          resizeObserver.disconnect();
+          resizeObserver = null;
+        }
+      });
+
+      const nowHeight = computed(() => (rootHeight.value > 0 ? rootHeight.value * settings.splitRatio : 0));
+      const lyricRowHeight = computed(() =>
+        Math.max(16, Math.round(Number(settings.lyricsFontSize) * Number(settings.lyricsLineHeight))),
+      );
+      const hasAnyTranslation = computed(() =>
+        lines.value.some((line) => String(line?.translated ?? "").trim().length > 0),
+      );
+      const hasAnyRomanization = computed(() =>
+        lines.value.some((line) => String(line?.romanized ?? "").trim().length > 0),
+      );
+      const lyricSubCount = computed(
+        () =>
+          (settings.lyricsTranslation && hasAnyTranslation.value ? 1 : 0) +
+          (settings.lyricsRomanization && hasAnyRomanization.value ? 1 : 0),
+      );
+      const hasVisibleLyricSubs = computed(() => Boolean(settings.lyricsVisible) && lyricSubCount.value > 0);
+      // 维持 2.2 的自动隐藏阈值；有翻译 / 罗马音时通过紧凑间距来保证 50% 分界仍能完整显示。
+      const squeezed = computed(() => rootHeight.value > 0 && nowHeight.value < 480);
+      const tiny = computed(() => rootHeight.value > 0 && nowHeight.value < 300);
+      const lyricsAutoHidden = computed(
+        () => rootHeight.value > 0 && nowHeight.value < LYRICS_AUTO_HIDE_BELOW + (lyricSubCount.value > 1 ? 18 : 0),
+      );
+      const subsCompact = computed(
+        () => hasVisibleLyricSubs.value && rootHeight.value > 0 && nowHeight.value < 430,
+      );
+      const coverSize = computed(() => {
+        if (rootHeight.value <= 0) return 132;
+        return clamp(Math.round(nowHeight.value * (squeezed.value ? 0.25 : 0.27)), 52, 168);
+      });
+      const themeAccentColor = computed(() => {
+        const preset = THEME_ACCENT_PRESETS.find((item) => item.id === settings.themeAccent);
+        if (!preset || preset.id === "host") return "";
+        if (preset.id === "custom") {
+          return /^#[0-9a-f]{6}$/i.test(settings.themeAccentColor) ? settings.themeAccentColor : "#e9997c";
+        }
+        return preset.color || "";
+      });
+      const railToggle = (kind) => {
+        try {
+          const result =
+            kind === "prev"
+              ? ctx.player.prev?.()
+              : kind === "next"
+                ? ctx.player.next?.()
+                : ctx.player.toggle?.();
+          if (result && typeof result.catch === "function") {
+            result.catch((error) => console.warn("[echo-right-sidebar] 窄条播放操作失败", error));
+          }
+          return result;
+        } catch (error) {
+          console.warn("[echo-right-sidebar] 窄条播放操作失败", error);
+          return undefined;
+        }
+      };
+
+      const collapse = () => {
+        settings.collapsed = true;
+      };
+      const expand = () => {
+        settings.collapsed = false;
+      };
+      const detach = () => {
+        settings.detached = true;
+      };
+
+      const onSplitterDown = (event) => {
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        const root = rootEl.value;
+        if (!root) return;
+        event.preventDefault();
+        splitDrag.value = {
+          pointerId: event.pointerId,
+          startY: event.clientY,
+          startRatio: settings.splitRatio,
+          height: Math.max(1, root.getBoundingClientRect().height),
+        };
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+          /* ignore */
+        }
+      };
+
+      const onSplitterMove = (event) => {
+        const drag = splitDrag.value;
+        if (!drag) return;
+        if (drag.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
+        const ratio = clamp(
+          drag.startRatio + (event.clientY - drag.startY) / drag.height,
+          SPLIT_MIN,
+          SPLIT_MAX,
+        );
+        settings.splitRatio = Math.round(ratio * 10000) / 10000;
+      };
+
+      const endSplitterDrag = (event) => {
+        const drag = splitDrag.value;
+        if (!drag) return;
+        splitDrag.value = null;
+        try {
+          event?.currentTarget?.releasePointerCapture?.(drag.pointerId);
+        } catch {
+          /* ignore */
+        }
+      };
+
+      const onSplitterKey = (event) => {
+        const step = event.shiftKey ? 0.05 : 0.02;
+        let next = null;
+        if (event.key === "ArrowUp") next = settings.splitRatio - step;
+        else if (event.key === "ArrowDown") next = settings.splitRatio + step;
+        else if (event.key === "Home") next = SPLIT_MIN;
+        else if (event.key === "End") next = SPLIT_MAX;
+        if (next === null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        settings.splitRatio = clamp(Math.round(next * 1000) / 1000, SPLIT_MIN, SPLIT_MAX);
+      };
+
+      return () => {
+        const collapsed = !windowMode && Boolean(settings.collapsed);
+        const rootClass = classNames(
+          "ers-root",
+          collapsed ? "ers-collapsed" : "ers-expanded",
+          windowMode && "ers-in-window",
+          windowMode && settings.floatMini && "ers-window-mini",
+          squeezed.value && "is-now-squeezed",
+          tiny.value && "is-now-tiny",
+          subsCompact.value && "ers-subs-compact",
+        );
+        const rootStyle = {
+          "--ers-split-ratio": String(settings.splitRatio),
+          "--ers-cover-size": `${coverSize.value}px`,
+          "--ers-lyric-size": `${settings.lyricsFontSize}px`,
+          "--ers-lyric-row-h": `${lyricRowHeight.value}px`,
+          "--ers-lyric-lh": String(Number(settings.lyricsLineHeight) || 2),
+          "--ers-lyrics-panel-opacity": String(Number(settings.lyricsPanelOpacity) / 100),
+          "--ers-lyrics-panel-blur": `${settings.lyricsPanelBlur}px`,
+          "--ers-bg-alpha": String(Number(settings.themeBackgroundOpacity) / 100),
+        };
+        if (themeAccentColor.value) {
+          rootStyle["--ers-accent"] = themeAccentColor.value;
+          rootStyle["--ers-accent-text"] = themeAccentColor.value;
+          rootStyle["--ers-on-accent"] = contrastTextFor(themeAccentColor.value);
+        }
+
+        const splitter = h(
+          "div",
+          {
+            class: classNames("ers-splitter", splitDrag.value && "is-dragging"),
+            role: "separator",
+            tabindex: 0,
+            "aria-orientation": "horizontal",
+            "aria-label": "调整音乐信息区与下方区域的高度",
+            "aria-valuemin": 33,
+            "aria-valuemax": 67,
+            "aria-valuenow": Math.round(settings.splitRatio * 100),
+            "aria-valuetext": `音乐信息区占 ${Math.round(settings.splitRatio * 100)}%`,
+            title: "上下拖动调整音乐信息区高度（↑ 缩小 / ↓ 放大，Shift 加速）",
+            onPointerdown: onSplitterDown,
+            onPointermove: onSplitterMove,
+            onPointerup: endSplitterDrag,
+            onPointercancel: endSplitterDrag,
+            onLostPointercapture: endSplitterDrag,
+            onKeydown: onSplitterKey,
+          },
+          [h("span", { class: "ers-splitter-grip", "aria-hidden": "true" }, [h("i"), h("i"), h("i")])],
+        );
+
+        const rail = windowMode
+          ? null
+          : h(
+              "div",
+              {
+                class: "ers-rail",
+                inert: !collapsed,
+                "aria-hidden": collapsed ? undefined : "true",
+                "data-ers-rail": "true",
+              },
+              [
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "ers-rail-expand",
+                    title: "展开右侧播放栏",
+                    "aria-label": "展开右侧播放栏",
+                    "data-ers-action": "expand",
+                    onClick: expand,
+                  },
+                  [renderIcon("chevronsLeft", 18, 2)],
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "ers-rail-cover",
+                    title: `${railTrack.value ? `${songTitle(railTrack.value)} - ${songArtist(railTrack.value)}` : "暂无播放歌曲"}（点击展开）`,
+                    "aria-label": `${railTrack.value ? `${songTitle(railTrack.value)} - ${songArtist(railTrack.value)}` : "暂无播放歌曲"}，点击展开右侧播放栏`,
+                    onClick: expand,
+                  },
+                  [
+                    railCover.value && !railCoverFailed.value
+                      ? h("img", {
+                          class: "ers-rail-cover-img",
+                          src: railCover.value,
+                          alt: "",
+                          draggable: false,
+                          decoding: "async",
+                          onError: () => {
+                            railCoverFailed.value = true;
+                          },
+                        })
+                      : h("span", { class: "ers-rail-cover-fallback" }, [renderIcon("music", 16, 1.7)]),
+                  ],
+                ),
+                h(
+                  "span",
+                  {
+                    class: classNames("ers-rail-bars", railTrack.value && railPlaying.value && "is-playing"),
+                    "aria-hidden": "true",
+                  },
+                  [h("i"), h("i"), h("i")],
+                ),
+                h("div", { class: "ers-rail-controls", role: "group", "aria-label": "折叠状态播放控制" }, [
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "ers-rail-btn",
+                      title: "上一首",
+                      "aria-label": "上一首",
+                      disabled: !railTrack.value,
+                      onClick: () => railToggle("prev"),
+                    },
+                    [renderIcon("prev", 14, 2.2)],
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "ers-rail-btn",
+                      title: railPlaying.value ? "暂停" : "播放",
+                      "aria-label": railPlaying.value ? "暂停" : "播放",
+                      disabled: !railTrack.value,
+                      onClick: () => railToggle("toggle"),
+                    },
+                    [renderIcon(railPlaying.value ? "pause" : "play", 15)],
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "ers-rail-btn",
+                      title: "下一首",
+                      "aria-label": "下一首",
+                      disabled: !railTrack.value,
+                      onClick: () => railToggle("next"),
+                    },
+                    [renderIcon("next", 14, 2.2)],
+                  ),
+                ]),
+                settings.lyricsVisible && activeLineText.value
+                  ? h(
+                      "div",
+                      { class: "ers-rail-lyric", title: activeLineText.value, "data-ers-rail-lyric": "true" },
+                      [
+                        h(
+                          "span",
+                          {
+                            key: `rail-lyric-${activeIndex.value}-${activeLineText.value}`,
+                            class: "ers-rail-lyric-text",
+                          },
+                          activeLineText.value,
+                        ),
+                      ],
+                    )
+                  : null,
+              ],
+            );
+
+        const panel = h(
+          "div",
+          {
+            class: "ers-panel",
+            inert: collapsed,
+            "aria-hidden": collapsed ? "true" : undefined,
+            "data-ers-panel-body": "true",
+          },
+          [
+            windowMode
+              ? null
+              : h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "ers-collapse-btn",
+                    title: "收起为窄条",
+                    "aria-label": "收起右侧播放栏",
+                    "data-ers-action": "collapse",
+                    onClick: collapse,
+                  },
+                  [renderIcon("chevronsRight", 17, 2)],
+                ),
+            h(NowPlaying, { lyricsAutoHidden: lyricsAutoHidden.value }),
+            splitter,
+            viewState.panel === "lyrics"
+              ? h(LyricsWindow, { variant: "panel" })
+              : h(QueuePanel),
+          ],
+        );
+
+        return h(
+          "aside",
+          {
+            ref: rootEl,
+            class: rootClass,
+            style: rootStyle,
+            "aria-label": windowMode ? "右侧播放栏（独立窗口）" : collapsed ? "右侧播放栏（已折叠）" : "右侧播放栏",
+            "data-echo-right-sidebar": "true",
+            "data-ers-collapsed": collapsed ? "true" : "false",
+            "data-ers-panel": viewState.panel,
+            inert: !windowMode && settings.detached ? true : undefined,
+          },
+          [h(AmbientBackdrop), panel, rail],
+        );
+      };
+    },
+  });
+
+  const dispose = () => {
+    lyricsDisposed = true;
+    if (jumpTimer) {
+      clearTimeout(jumpTimer);
+      jumpTimer = 0;
+    }
+    try {
+      if (typeof lyricSubStop === "function") lyricSubStop();
+    } catch {
+      /* ignore */
+    }
+    lyricSubStop = null;
+    try {
+      if (typeof stopTrackWatch === "function") stopTrackWatch();
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (typeof stopPanelWatch === "function") stopPanelWatch();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  return { RightSidebar, dispose, viewState, renderIcon };
+}
