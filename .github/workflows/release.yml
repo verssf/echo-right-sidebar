@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Validate build exports and reproducibility
+        run: node src/build.mjs --check
+
+      - name: Syntax check built bundles
+        run: |
+          node --check index.js
+          node --check window.js
+
+      - name: Run pure-function and build tests
+        run: node --test tests/sidebar-ui.test.mjs tests/build.test.mjs
+
+      - name: Verify tag matches manifest version
+        run: |
+          node -e "const fs=require('fs');const m=JSON.parse(fs.readFileSync('manifest.json','utf8'));const tag=process.env.GITHUB_REF_NAME.replace(/^v/,'');if(m.version!==tag){console.error('manifest version '+m.version+' does not match tag '+process.env.GITHUB_REF_NAME);process.exit(1);}console.log('tag '+process.env.GITHUB_REF_NAME+' matches manifest '+m.version);"
+
+      - name: Create install ZIP
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          NOTES="RELEASE_NOTES-${GITHUB_REF_NAME}.md"
+          FILES=(manifest.json index.js window.js style.css icon.svg echo-plugins.json README.md CHANGELOG.md LICENSE .gitignore package.json docs src tests .github)
+          if [ -f "$NOTES" ]; then FILES+=("$NOTES"); fi
+          zip -r "echo-right-sidebar-${VERSION}.zip" "${FILES[@]}"
+          sha256sum "echo-right-sidebar-${VERSION}.zip"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          NOTES="RELEASE_NOTES-${GITHUB_REF_NAME}.md"
+          if [ -f "$NOTES" ]; then
+            gh release create "$GITHUB_REF_NAME" "echo-right-sidebar-${VERSION}.zip" --title "右侧播放栏 ${GITHUB_REF_NAME}" --notes-file "$NOTES" --verify-tag
+          else
+            gh release create "$GITHUB_REF_NAME" "echo-right-sidebar-${VERSION}.zip" --title "右侧播放栏 ${GITHUB_REF_NAME}" --generate-notes --verify-tag
+          fi
