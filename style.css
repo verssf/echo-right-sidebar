@@ -3550,24 +3550,42 @@
 
 /* ---- 完整歌词面板：歌词偏移校准工具条 ---- */
 
+.ers-lyrics-panel {
+  position: relative;
+}
+
 .ers-lyrics-toolbar {
-  flex: none;
+  position: absolute;
+  top: 42px;
+  left: 6px;
+  right: 6px;
+  z-index: 5;
+  box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
-  padding: 0 2px 8px;
+  padding: 8px 8px 10px;
+  border: 1px solid var(--ers-popover-border);
+  border-radius: 12px;
+  background: var(--ers-popover-bg);
+  box-shadow: var(--ers-shadow);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   color: var(--ers-text-2);
   font-size: 10.5px;
   line-height: 1.3;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 0.18s var(--ers-ease);
 }
 
-/* 歌词偏移默认不可见；光标移到工具条区域或键盘聚焦到按钮时显示。 */
+/* 歌词偏移默认不可见且不拦截歌词点击；光标移到面板顶部区域或键盘聚焦到按钮时显示。 */
+.ers-lyrics-toolbar.is-revealed,
 .ers-lyrics-toolbar:hover,
 .ers-lyrics-toolbar:focus-within {
   opacity: 1;
+  pointer-events: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {

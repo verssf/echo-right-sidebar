@@ -31,6 +31,20 @@ test("normalizePrefs：空值返回一份独立默认值", () => {
   assert.notEqual(first.lyricOffsets, DEFAULT_SETTINGS.lyricOffsets);
 });
 
+test("默认值：音乐信息区高度 50%、歌词面板不透明度 0%，且不覆盖已保存设置", () => {
+  assert.equal(DEFAULT_SETTINGS.splitRatio, 0.5);
+  assert.equal(DEFAULT_SETTINGS.lyricsPanelOpacity, 0);
+  const defaults = normalizePrefs(null);
+  assert.equal(defaults.splitRatio, 0.5);
+  assert.equal(defaults.lyricsPanelOpacity, 0);
+  const saved = normalizePrefs({ splitRatio: 0.62, lyricsPanelOpacity: 42 });
+  assert.equal(saved.splitRatio, 0.62);
+  assert.equal(saved.lyricsPanelOpacity, 42);
+  const oldSaved = normalizePrefs({ splitRatio: 0.6, lyricsPanelOpacity: 100 });
+  assert.equal(oldSaved.splitRatio, 0.6);
+  assert.equal(oldSaved.lyricsPanelOpacity, 100);
+});
+
 test("normalizePrefs：数值范围钳制与非法枚举回退", () => {
   const prefs = normalizePrefs({
     width: 100,

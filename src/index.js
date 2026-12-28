@@ -1015,7 +1015,7 @@ export function activate(ctx) {
           },
           rangeRow(
             "歌词面板不透明度",
-            "完整歌词面板的背景不透明度，0% 完全透明、100% 不透明（默认）",
+            "完整歌词面板的背景不透明度，0% 完全透明（默认）、100% 不透明",
             "lyricsPanelOpacity",
             0,
             100,
@@ -1183,7 +1183,7 @@ export function activate(ctx) {
                 type: "button",
                 class: "ers-reset-btn",
                 title:
-                  "恢复外观与播放默认设置（288px、旋转开启、不折叠、60% 分界、显示歌词与封面、单击跳转；保留独立窗口状态与位置）",
+                  "恢复外观与播放默认设置（288px、旋转开启、不折叠、50% 分界、显示歌词与封面、单击跳转、歌词面板默认透明；保留独立窗口状态与位置）",
                 onClick: resetDefaults,
               },
               "恢复默认设置",

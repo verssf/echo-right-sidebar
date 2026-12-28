@@ -2,6 +2,25 @@
 
 右侧播放栏插件 `echo-right-sidebar` 的版本记录。完整发布页见 [GitHub Releases](https://github.com/verssf/echo-right-sidebar/releases)；v2.2.0 及以前的记录见历史 Release。
 
+## v2.5.2 — 2026-12-28
+
+### 默认外观
+
+- **默认音乐信息区高度改为 50%**：`DEFAULT_SETTINGS.splitRatio` 从 `0.6` 调整为 `0.5`。仅影响新用户默认值和“恢复默认设置”，已保存的 `prefs.splitRatio` 不被覆盖。
+- **默认歌词面板不透明度改为 0%**：`DEFAULT_SETTINGS.lyricsPanelOpacity` 从 `100` 调整为 `0`（完全透明）。仅影响新用户默认值和“恢复默认设置”，已保存的 `prefs.lyricsPanelOpacity` 不被覆盖。设置项说明与恢复默认按钮提示同步更新为 0% 默认透明、50% 分界。
+
+### 歌词面板上移
+
+- **偏移工具条改为不占高度的悬浮层**：`.ers-lyrics-toolbar` 从 flex 文档流移到绝对定位浮层（`position: absolute; top: 42px; z-index: 5`），不再占用 52px 布局高度；面板标题行底部与歌词视口顶部间距变为 0px，歌词整体上移。
+- **默认隐藏且不拦截歌词点击**：工具条默认 `opacity: 0` + `pointer-events: none`，隐藏时点中的是歌词文本；显示时带半透明浮层背景 / 细边框 / 阴影，不改变布局高度。
+- **显示方式**：光标进入歌词面板顶部区域（标题行或工具条附近，72px 区域）时显示，移出顶部区域后隐藏；键盘聚焦工具条按钮时同样显示（`:focus-within`），失焦后隐藏。`prefers-reduced-motion` 下关闭过渡。歌词偏移逻辑、高亮、跳句、虚拟滚动与自动居中均未改动。
+
+### 测试与文档
+
+- 新增默认值测试：`normalizePrefs(null)` 返回 `splitRatio = 0.5`、`lyricsPanelOpacity = 0`，且已保存值不被覆盖；测试总数 23 项。
+- README 更新默认值表格、重置说明、工具条浮层说明；四张截图用 v2.5.2 实机重拍（歌词面板截图为顶部悬停显示浮动工具条的状态）。
+- 版本号更新为 **2.5.2**（保留 v2.5.1 / v2.5.0 历史）。
+
 ## v2.5.1 — 2026-12-28
 
 ### 体验修正

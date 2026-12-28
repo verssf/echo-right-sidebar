@@ -13,7 +13,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   width: 288,
   rotateCover: true,
   collapsed: false,
-  splitRatio: 0.6,
+  splitRatio: 0.5,
   queueCover: true,
   lyricsVisible: true,
   lyricJumpMode: "single",
@@ -27,7 +27,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   lyricsTextShadow: false,
   lyricsTextStroke: false,
   lyricOffsets: {},
-  lyricsPanelOpacity: 100,
+  lyricsPanelOpacity: 0,
   lyricsPanelBlur: 0,
   coverBackdropBlur: true,
   panelView: "queue",
@@ -1035,6 +1035,7 @@ function createSidebarUI(env) {
       const browsing = ref(false);
       const keyboardIndex = ref(-1);
       const keyboardActive = ref(false);
+      const offsetReveal = ref(false);
       let browseTimer = 0;
       let programmaticUntil = 0;
       let resizeObserver = null;
@@ -1401,6 +1402,23 @@ function createSidebarUI(env) {
         }
       };
 
+      // 偏移工具条是悬浮层：默认不占歌词高度、不拦截鼠标。
+      // 光标进入面板顶部（标题行或工具条将出现的位置）时显示，离开顶部后隐藏。
+      const OFFSET_REVEAL_ZONE = 72;
+      const onPanelPointerMove = (event) => {
+        if (!isPanel) return;
+        const viewport = viewportEl.value;
+        if (!viewport) {
+          offsetReveal.value = false;
+          return;
+        }
+        offsetReveal.value =
+          event.clientY <= viewport.getBoundingClientRect().top + OFFSET_REVEAL_ZONE;
+      };
+      const onPanelPointerLeave = () => {
+        offsetReveal.value = false;
+      };
+
       return () => {
         const current = activeIndex.value;
         const has = hasLines.value;
@@ -1517,7 +1535,11 @@ function createSidebarUI(env) {
 
         if (isPanel) {
           const offsetToolbar = has
-            ? h("div", { class: "ers-lyrics-toolbar", role: "group", "aria-label": "歌词偏移校准" }, [
+            ? h("div", {
+                class: classNames("ers-lyrics-toolbar", offsetReveal.value && "is-revealed"),
+                role: "group",
+                "aria-label": "歌词偏移校准",
+              }, [
                 h("span", { class: "ers-lyrics-offset-label" }, "歌词偏移"),
                 h(
                   "span",
@@ -1561,6 +1583,9 @@ function createSidebarUI(env) {
               class: "ers-queue ers-lyrics-panel",
               "data-ers-lyrics-panel": "true",
               "aria-label": "歌词面板",
+              onPointerenter: onPanelPointerMove,
+              onPointermove: onPanelPointerMove,
+              onPointerleave: onPanelPointerLeave,
             },
             [
               h("div", { class: "ers-lyrics-panel-head" }, [
