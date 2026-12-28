@@ -21,6 +21,12 @@ const DEFAULT_SETTINGS = Object.freeze({
   lyricsRomanization: true,
   lyricsFontSize: 13,
   lyricsLineHeight: 2,
+  lyricsFontFamily: "inherit",
+  lyricsFontWeight: 500,
+  lyricsTextAlign: "center",
+  lyricsTextShadow: false,
+  lyricsTextStroke: false,
+  lyricOffsets: {},
   lyricsPanelOpacity: 100,
   lyricsPanelBlur: 0,
   coverBackdropBlur: true,
@@ -48,6 +54,93 @@ const THEME_ACCENT_PRESETS = [
 ];
 
 const THEME_ACCENT_IDS = THEME_ACCENT_PRESETS.map((preset) => preset.id);
+
+/** 歌词字体预设：UI 选择值 → CSS font-family。 */
+const LYRICS_FONT_OPTIONS = [
+  { id: "inherit", label: "跟随主题", stack: "inherit" },
+  {
+    id: "sans",
+    label: "无衬线",
+    stack: '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif',
+  },
+  {
+    id: "serif",
+    label: "衬线",
+    stack: '"SimSun", "Songti SC", "Noto Serif SC", serif',
+  },
+  {
+    id: "kai",
+    label: "楷体",
+    stack: '"KaiTi", "Kaiti SC", "STKaiti", serif',
+  },
+  {
+    id: "mono",
+    label: "等宽",
+    stack: '"Cascadia Mono", "Consolas", "Noto Sans Mono", monospace',
+  },
+];
+const LYRICS_FONT_FAMILY_IDS = LYRICS_FONT_OPTIONS.map((option) => option.id);
+const LYRICS_FONT_WEIGHT_OPTIONS = [
+  { value: 400, label: "常规" },
+  { value: 500, label: "中等" },
+  { value: 600, label: "半粗" },
+  { value: 700, label: "加粗" },
+];
+const LYRICS_TEXT_ALIGN_OPTIONS = [
+  { value: "center", label: "居中" },
+  { value: "left", label: "左对齐" },
+];
+const LYRIC_OFFSET_MIN = -5;
+const LYRIC_OFFSET_MAX = 5;
+const LYRIC_OFFSET_PRESETS = [
+  { delta: -0.5, label: "-0.5s", title: "歌词提前 0.5 秒" },
+  { delta: -0.1, label: "-0.1s", title: "歌词提前 0.1 秒" },
+  { delta: null, label: "归零", title: "清除当前歌曲的歌词偏移" },
+  { delta: 0.1, label: "+0.1s", title: "歌词延后 0.1 秒" },
+  { delta: 0.5, label: "+0.5s", title: "歌词延后 0.5 秒" },
+];
+
+const lyricFontStack = (id) => {
+  const option = LYRICS_FONT_OPTIONS.find((item) => item.id === id);
+  return option ? option.stack : "inherit";
+};
+
+/** 单首歌的歌词偏移（秒），保留 0.1s 精度并限制在 ±5s。 */
+const normalizeLyricOffset = (value) => {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 0;
+  const rounded = Math.round(clamp(number, LYRIC_OFFSET_MIN, LYRIC_OFFSET_MAX) * 10) / 10;
+  return Object.is(rounded, -0) ? 0 : rounded;
+};
+
+const formatLyricOffset = (value) => {
+  const offset = normalizeLyricOffset(value);
+  if (offset === 0) return "0s";
+  return `${offset > 0 ? "+" : ""}${offset.toFixed(1)}s`;
+};
+
+function normalizeLyricOffsets(saved) {
+  const out = {};
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return out;
+  let count = 0;
+  for (const [key, value] of Object.entries(saved)) {
+    if (count >= 5000) break;
+    const id = String(key || "").trim();
+    if (!id) continue;
+    const offset = normalizeLyricOffset(value);
+    if (offset === 0) continue;
+    out[id] = offset;
+    count += 1;
+  }
+  return out;
+}
+
+const getLyricOffset = (offsets, songId) => {
+  if (!offsets || typeof offsets !== "object" || Array.isArray(offsets)) return 0;
+  const id = toId(songId);
+  if (!id) return 0;
+  return normalizeLyricOffset(offsets[id]);
+};
 
 /** 按 sRGB 亮度选一个能在强调色上读得清的前景色。 */
 const contrastTextFor = (hex) => {
@@ -112,10 +205,65 @@ const toId = (value) => {
   return text === "0" || text === "null" || text === "undefined" ? "" : text;
 };
 
+const TITLE_ARTIST_SEPARATOR = /^\s*[-–—:：|]\s*/;
+
+const artistTitleCandidates = (song) => {
+  if (!song) return [];
+  const names = [];
+  const add = (value) => {
+    if (typeof value !== "string" && typeof value !== "number") return;
+    const text = String(value).trim();
+    if (text && !names.includes(text)) names.push(text);
+  };
+  for (const list of [song.artists, song.singers]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === "string") add(item);
+      else if (item && typeof item === "object") add(item.name || item.title || item.nickname);
+    }
+  }
+  for (const key of ["artist", "singer", "artistName"]) {
+    if (typeof song[key] === "string") add(song[key]);
+  }
+  const baseNames = names.slice();
+  if (baseNames.length > 1) {
+    for (const separator of ["、", "/", " / ", " & ", "&", ", ", "，", " | "]) {
+      add(baseNames.join(separator));
+    }
+  }
+  return names;
+};
+
+/**
+ * 去掉宿主标题里与下方歌手行重复的“歌手 - ”前缀。
+ * 只有标题确实以某个已知歌手名开头、且紧跟分隔符时才剥离，并保留其余原始标题。
+ */
+const stripArtistPrefix = (title, artists) => {
+  let text = String(title ?? "").trim();
+  if (!text) return "";
+  const list = Array.isArray(artists) ? artists : [artists];
+  const candidates = [...new Set(list.map((value) => String(value ?? "").trim()).filter(Boolean))].sort(
+    (a, b) => b.length - a.length,
+  );
+  for (const artist of candidates) {
+    if (text.length <= artist.length) continue;
+    if (text.slice(0, artist.length).toLowerCase() !== artist.toLowerCase()) continue;
+    const rest = text.slice(artist.length);
+    if (!TITLE_ARTIST_SEPARATOR.test(rest)) continue;
+    const cleaned = rest.replace(TITLE_ARTIST_SEPARATOR, "").trim();
+    if (cleaned) {
+      text = cleaned;
+      break;
+    }
+  }
+  return text;
+};
+
 const songTitle = (song) => {
   const raw = song?.title || song?.name || "";
   const text = String(raw).trim();
-  return text || "未知歌曲";
+  if (!text) return "未知歌曲";
+  return stripArtistPrefix(text, artistTitleCandidates(song)) || text;
 };
 
 const songArtist = (song) => {
@@ -230,9 +378,119 @@ const sanitizeFloatBounds = (value) => {
   };
 };
 
+/**
+ * 队列桥签名：除了队列 ID 与数量，还覆盖队列标题、当前活动项和每首歌的
+ * 元数据。只要重命名播放列表或歌曲标题 / 歌手 / 专辑 / 封面 / 时长变化，
+ * 签名就会变化，独立窗口下次写桥时会拿到新数据。
+ */
+function queueBridgeSignature(queues, activeId) {
+  const list = Array.isArray(queues) ? queues : [];
+  const currentId = toId(activeId);
+  const songPart = (song) =>
+    [
+      songIdOf(song),
+      songTitle(song),
+      songArtist(song),
+      songAlbum(song),
+      songDuration(song),
+      getCoverUrl(song),
+      getCoverFallbackUrl(song),
+    ].join("\u0001");
+  return JSON.stringify({
+    active: currentId,
+    queues: list.map((queue) => {
+      const id = toId(queue?.id ?? queue?.queueId);
+      return {
+        id,
+        title: String(queue?.title || "播放列表"),
+        count: Number(queue?.songCount ?? queue?.songs?.length ?? 0) || 0,
+        active: id === currentId,
+        songs: Array.isArray(queue?.songs) ? queue.songs.map(songPart) : [],
+      };
+    }),
+  });
+}
+
+const lyricTextUnits = (text) => {
+  let units = 0;
+  for (const char of String(text || "")) {
+    units += char.codePointAt(0) > 0x2e80 ? 1 : 0.56;
+  }
+  return units;
+};
+
+/** 长歌词虚拟化时，未测量行的保守行高估算（真实高度渲染后会覆盖）。 */
+function estimateLyricRowHeight(line, options = {}) {
+  const fontSize = Math.max(1, Number(options.fontSize) || 13);
+  const lineHeight = Math.max(1, Number(options.lineHeight) || 2);
+  const width = Math.max(40, Number(options.width) || 240);
+  const linesFor = (text, size) =>
+    Math.max(1, Math.ceil(lyricTextUnits(text) / Math.max(1, width / size)));
+  let height = linesFor(line?.text, fontSize) * fontSize * lineHeight + 10;
+  const subSize = fontSize * 0.84;
+  if (options.translation) {
+    const translated = String(line?.translated ?? "").trim();
+    if (translated) height += linesFor(translated, subSize) * subSize * 1.38 + 2;
+  }
+  if (options.romanization) {
+    const romanized = String(line?.romanized ?? "").trim();
+    if (romanized) height += linesFor(romanized, subSize) * subSize * 1.38 + 2;
+  }
+  return Math.max(26, Math.ceil(height));
+}
+
+/** 根据前缀位置数组计算虚拟列表需要渲染的 [start, end) 行号区间。 */
+function computeLyricVirtualWindow(
+  tops,
+  heights,
+  scrollTop,
+  viewportHeight,
+  pad = 0,
+  overscan = VIRTUAL_OVERSCAN,
+) {
+  const count = Array.isArray(tops) ? tops.length : 0;
+  if (!count) return { start: 0, end: 0 };
+  const top = Math.max(0, Number(scrollTop) || 0);
+  const bottom = top + Math.max(0, Number(viewportHeight) || 0);
+  const rowTop = (index) => (Number(pad) || 0) + (Number(tops[index]) || 0);
+  const rowHeight = (index) => Math.max(0, Number(heights?.[index]) || 0);
+  let first = 0;
+  while (first < count - 1 && rowTop(first) + rowHeight(first) < top) first += 1;
+  let last = first;
+  while (last < count - 1 && rowTop(last) + rowHeight(last) < bottom) last += 1;
+  const extra = Math.max(0, Math.round(Number(overscan) || 0));
+  return {
+    start: Math.max(0, first - extra),
+    end: Math.min(count, last + 1 + extra),
+  };
+}
+
+/** 歌词内容签名：只比较文本、时间与翻译/罗马音，忽略播放时的 currentIndex 更新。 */
+function lyricLinesSignature(lines) {
+  const list = Array.isArray(lines) ? lines : [];
+  let hash = 2166136261;
+  const feed = (value) => {
+    const text = value === null || value === undefined ? "" : String(value);
+    for (let index = 0; index < text.length; index += 1) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+    hash ^= 31;
+    hash = Math.imul(hash, 16777619);
+  };
+  feed(list.length);
+  for (const line of list) {
+    feed(line?.time);
+    feed(line?.text);
+    feed(line?.translated);
+    feed(line?.romanized);
+  }
+  return `${list.length}:${hash >>> 0}`;
+}
+
 /** 旧版本 prefs 只有 width / rotateCover / collapsed，这里逐项校验并补齐默认值。 */
 function normalizePrefs(saved) {
-  const out = { ...DEFAULT_SETTINGS, floatBounds: null };
+  const out = { ...DEFAULT_SETTINGS, floatBounds: null, lyricOffsets: {} };
   if (!saved || typeof saved !== "object") return out;
 
   if (saved.width !== undefined && saved.width !== null && Number.isFinite(Number(saved.width))) {
@@ -256,6 +514,21 @@ function normalizePrefs(saved) {
   if (saved.lyricsLineHeight !== undefined && Number.isFinite(Number(saved.lyricsLineHeight))) {
     out.lyricsLineHeight = clamp(Math.round(Number(saved.lyricsLineHeight) * 100) / 100, 1.2, 2.4);
   }
+  if (typeof saved.lyricsFontFamily === "string" && LYRICS_FONT_FAMILY_IDS.includes(saved.lyricsFontFamily)) {
+    out.lyricsFontFamily = saved.lyricsFontFamily;
+  }
+  if (
+    saved.lyricsFontWeight !== undefined &&
+    LYRICS_FONT_WEIGHT_OPTIONS.some((option) => option.value === Number(saved.lyricsFontWeight))
+  ) {
+    out.lyricsFontWeight = Number(saved.lyricsFontWeight);
+  }
+  if (saved.lyricsTextAlign === "left" || saved.lyricsTextAlign === "center") {
+    out.lyricsTextAlign = saved.lyricsTextAlign;
+  }
+  if (typeof saved.lyricsTextShadow === "boolean") out.lyricsTextShadow = saved.lyricsTextShadow;
+  if (typeof saved.lyricsTextStroke === "boolean") out.lyricsTextStroke = saved.lyricsTextStroke;
+  out.lyricOffsets = normalizeLyricOffsets(saved.lyricOffsets);
   if (saved.lyricsPanelOpacity !== undefined && Number.isFinite(Number(saved.lyricsPanelOpacity))) {
     out.lyricsPanelOpacity = clamp(Math.round(Number(saved.lyricsPanelOpacity)), 0, 100);
   }
@@ -585,6 +858,19 @@ function createSidebarUI(env) {
     return trackIds.value.has(id) ? snapshot : null;
   });
 
+  const lyricSongKey = computed(() => {
+    const track = readCurrentTrack();
+    return (
+      songIdOf(track) ||
+      toId(ctx.player.currentTrackId?.value) ||
+      toId(track?.id) ||
+      toId(track?.hash) ||
+      toId(matchedLyric.value?.trackId) ||
+      ""
+    );
+  });
+  const currentLyricOffset = computed(() => getLyricOffset(settings.lyricOffsets, lyricSongKey.value));
+
   const lines = computed(() =>
     matchedLyric.value && Array.isArray(matchedLyric.value.lines) ? matchedLyric.value.lines : [],
   );
@@ -603,11 +889,24 @@ function createSidebarUI(env) {
     if (viewState.jumpOverride >= 0 && viewState.jumpOverride < lines.value.length) {
       return viewState.jumpOverride;
     }
+    const now = Number(ctx.player.currentTime?.value);
+    const hasNow = Number.isFinite(now) && now >= 0;
+    const offset = currentLyricOffset.value;
+    // 有偏移时不能再直接使用宿主给的无偏移 currentIndex，否则高亮会忽略校准。
+    if (hasNow && offset !== 0) {
+      let found = -1;
+      for (let index = 0; index < lines.value.length; index += 1) {
+        const time = Number(lines.value[index]?.time);
+        if (!Number.isFinite(time)) continue;
+        // 偏移 = 歌词自身的时间修正：正值让歌词延后，负值让歌词提前。
+        if (time + offset <= now + 0.05) found = index;
+        else break;
+      }
+      return found >= 0 ? found : 0;
+    }
     const current = Number(snapshot.currentIndex);
     if (Number.isInteger(current) && current >= 0 && current < lines.value.length) return current;
-
-    const now = Number(ctx.player.currentTime?.value);
-    if (!Number.isFinite(now) || now < 0) return -1;
+    if (!hasNow) return -1;
     let found = -1;
     for (let index = 0; index < lines.value.length; index += 1) {
       const time = Number(lines.value[index]?.time);
@@ -650,6 +949,7 @@ function createSidebarUI(env) {
     if (!line) return;
     const time = Number(line.time);
     if (!Number.isFinite(time)) return;
+    const target = Math.max(0, time + currentLyricOffset.value);
     viewState.jumpOverride = index;
     if (jumpTimer) clearTimeout(jumpTimer);
     jumpTimer = setTimeout(() => {
@@ -658,13 +958,26 @@ function createSidebarUI(env) {
     }, 1600);
     viewState.followNonce += 1;
     try {
-      const result = ctx.player.seek?.(Math.max(0, time));
+      const result = ctx.player.seek?.(target);
       if (result && typeof result.catch === "function") {
         result.catch((error) => console.warn("[echo-right-sidebar] 歌词跳转失败", error));
       }
     } catch (error) {
       console.warn("[echo-right-sidebar] 歌词跳转失败", error);
     }
+  };
+
+  /** 调整当前歌曲的歌词偏移；delta 为 null 时归零。返回是否已保存。 */
+  const adjustLyricOffset = (delta) => {
+    const key = lyricSongKey.value;
+    if (!key) return false;
+    const next = delta === null ? 0 : normalizeLyricOffset(currentLyricOffset.value + (Number(delta) || 0));
+    const previous = settings.lyricOffsets && typeof settings.lyricOffsets === "object" ? settings.lyricOffsets : {};
+    const map = { ...previous };
+    if (next === 0) delete map[key];
+    else map[key] = next;
+    settings.lyricOffsets = map;
+    return true;
   };
 
   /* ------------------------------------------------------------------ */
@@ -715,6 +1028,10 @@ function createSidebarUI(env) {
       const isPanel = props.variant === "panel";
       const viewportEl = ref(null);
       const viewportPad = ref(0);
+      const viewportHeight = ref(0);
+      const viewportWidth = ref(0);
+      const scrollTop = ref(0);
+      const measuredHeights = reactive({});
       const browsing = ref(false);
       const keyboardIndex = ref(-1);
       const keyboardActive = ref(false);
@@ -726,6 +1043,64 @@ function createSidebarUI(env) {
       const rowHeight = computed(() =>
         Math.max(16, Math.round(Number(settings.lyricsFontSize) * Number(settings.lyricsLineHeight))),
       );
+      const isVirtualPanel = computed(() => isPanel && lines.value.length > VIRTUALIZE_AFTER);
+      const lyricContentKey = computed(() => `${trackKey.value}\u0003${lyricLinesSignature(lines.value)}`);
+
+      const lineLayout = computed(() => {
+        const list = lines.value;
+        const count = list.length;
+        const tops = new Array(count);
+        const heights = new Array(count);
+        let top = 0;
+        for (let index = 0; index < count; index += 1) {
+          tops[index] = top;
+          let height = Number(measuredHeights[index]);
+          if (!(height > 0)) {
+            height = estimateLyricRowHeight(list[index], {
+              fontSize: Number(settings.lyricsFontSize) || 13,
+              lineHeight: Number(settings.lyricsLineHeight) || 2,
+              translation: isPanel && settings.lyricsTranslation,
+              romanization: isPanel && settings.lyricsRomanization,
+              width: Math.max(80, viewportWidth.value - 8),
+            });
+          }
+          heights[index] = height;
+          top += height;
+        }
+        return { tops, heights, totalHeight: top };
+      });
+
+      const virtualRange = computed(() => {
+        if (!isVirtualPanel.value) return { start: 0, end: lines.value.length };
+        const layout = lineLayout.value;
+        return computeLyricVirtualWindow(
+          layout.tops,
+          layout.heights,
+          scrollTop.value,
+          viewportHeight.value,
+          viewportPad.value,
+          VIRTUAL_OVERSCAN,
+        );
+      });
+      const virtualStart = computed(() => virtualRange.value.start);
+      const virtualEnd = computed(() => virtualRange.value.end);
+
+      const anchorIndex = computed(() => {
+        const count = lines.value.length;
+        if (!count) return 0;
+        if (!isVirtualPanel.value) return Math.min(Math.max(0, activeIndex.value), count - 1);
+        const layout = lineLayout.value;
+        const top = scrollTop.value;
+        const pad = viewportPad.value;
+        for (let index = 0; index < count; index += 1) {
+          if (pad + layout.tops[index] + layout.heights[index] > top) return index;
+        }
+        return count - 1;
+      });
+
+      const resetMeasuredHeights = () => {
+        for (const key of Object.keys(measuredHeights)) delete measuredHeights[key];
+      };
 
       const activeLine = computed(() => lines.value[activeIndex.value] || null);
       const activeTranslation = computed(() => {
@@ -748,23 +1123,82 @@ function createSidebarUI(env) {
         const el = viewportEl.value;
         if (!el || el.clientHeight <= 0) return;
         viewportPad.value = Math.max(0, Math.round(el.clientHeight / 2));
+        viewportHeight.value = el.clientHeight;
+        const nextWidth = el.clientWidth;
+        if (viewportWidth.value > 0 && Math.abs(nextWidth - viewportWidth.value) > 1) {
+          viewportWidth.value = nextWidth;
+          resetMeasuredHeights();
+        } else {
+          viewportWidth.value = nextWidth;
+        }
       };
 
       const scrollToIndex = (index, smooth = true) => {
         if (!isPanel) return;
         const el = viewportEl.value;
         if (!el) return;
-        const nodes = el.querySelectorAll(".ers-lyric-line");
-        const node = nodes[index < 0 ? 0 : Math.min(index, nodes.length - 1)];
-        if (!node) return;
-        // 面板里的歌词行因为翻译 / 罗马音而高度不一，用真实 DOM 位置居中
-        const target = Math.max(0, node.offsetTop - (el.clientHeight - node.offsetHeight) / 2);
+        const count = lines.value.length;
+        if (!count) return;
+        const targetIndex = index < 0 ? 0 : Math.min(index, count - 1);
+        let target;
+        if (isVirtualPanel.value) {
+          // 虚拟模式只渲染可视区附近的行，用缓存 / 估算的行高计算目标位置。
+          const layout = lineLayout.value;
+          const nodeHeight = layout.heights[targetIndex] || 0;
+          target = Math.max(
+            0,
+            viewportPad.value + layout.tops[targetIndex] - (el.clientHeight - nodeHeight) / 2,
+          );
+        } else {
+          const nodes = el.querySelectorAll(".ers-lyric-line");
+          const node = nodes[targetIndex];
+          if (!node) return;
+          // 面板里的歌词行因为翻译 / 罗马音而高度不一，用真实 DOM 位置居中
+          target = Math.max(0, node.offsetTop - (el.clientHeight - node.offsetHeight) / 2);
+        }
         programmaticUntil = Date.now() + 800;
         try {
           el.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
         } catch {
           el.scrollTop = target;
         }
+        // 虚拟模式平滑滚动时让 scroll 事件驱动渲染范围变化，避免跨越大段歌词时
+        // 只渲染终点附近的行、滚动途中出现空白；即时滚动则直接同步范围。
+        if (isVirtualPanel.value && !smooth) scrollTop.value = target;
+      };
+
+      const measureRenderedHeights = () => {
+        if (!isPanel || !isVirtualPanel.value) return;
+        const el = viewportEl.value;
+        if (!el) return;
+        const nodes = el.querySelectorAll(".ers-lyric-line[data-ers-lyric-index]");
+        if (!nodes.length) return;
+        const anchor = anchorIndex.value;
+        const beforeTop = lineLayout.value.tops[anchor] ?? 0;
+        let changed = false;
+        for (const node of nodes) {
+          const index = Number(node.getAttribute("data-ers-lyric-index"));
+          if (!Number.isInteger(index) || index < 0 || index >= lines.value.length) continue;
+          const height = node.getBoundingClientRect().height;
+          if (!(height > 0)) continue;
+          const rounded = Math.round(height * 100) / 100;
+          if (Math.abs((Number(measuredHeights[index]) || 0) - rounded) > 0.5) {
+            measuredHeights[index] = rounded;
+            changed = true;
+          }
+        }
+        if (!changed) return;
+        // 只批量写入一次高度；下一帧把滚动位置按锚点行的位移补齐，避免测高时页面跳动。
+        void nextTick(() => {
+          const instance = viewportEl.value;
+          if (!instance) return;
+          const afterTop = lineLayout.value.tops[anchor] ?? 0;
+          const delta = afterTop - beforeTop;
+          if (delta) {
+            instance.scrollTop = Math.max(0, instance.scrollTop + delta);
+            scrollTop.value = instance.scrollTop;
+          }
+        });
       };
 
       const markBrowsing = () => {
@@ -793,11 +1227,38 @@ function createSidebarUI(env) {
         },
       );
 
-      watch(hasLines, () => {
+      watch(
+        () => [virtualStart.value, virtualEnd.value, isVirtualPanel.value],
+        () => {
+          void nextTick(measureRenderedHeights);
+        },
+        { flush: "post" },
+      );
+
+      watch(lyricContentKey, () => {
+        resetMeasuredHeights();
+        scrollTop.value = 0;
         void nextTick(() => {
           if (!isPanel) return;
           measure();
+          const instance = viewportEl.value;
+          if (instance) instance.scrollTop = 0;
           scrollToIndex(activeIndex.value, false);
+          void nextTick(measureRenderedHeights);
+        });
+      });
+
+      watch(isVirtualPanel, (isVirtual) => {
+        resetMeasuredHeights();
+        void nextTick(() => {
+          if (!isPanel) return;
+          measure();
+          const instance = viewportEl.value;
+          if (instance) {
+            scrollTop.value = instance.scrollTop;
+            if (isVirtual) scrollToIndex(activeIndex.value, false);
+          }
+          void nextTick(measureRenderedHeights);
         });
       });
 
@@ -805,14 +1266,21 @@ function createSidebarUI(env) {
         () => [
           settings.lyricsFontSize,
           settings.lyricsLineHeight,
+          settings.lyricsFontFamily,
+          settings.lyricsFontWeight,
+          settings.lyricsTextAlign,
+          settings.lyricsTextShadow,
+          settings.lyricsTextStroke,
           settings.lyricsTranslation,
           settings.lyricsRomanization,
         ],
         () => {
+          resetMeasuredHeights();
           void nextTick(() => {
             if (!isPanel) return;
             measure();
             if (!browsing.value) scrollToIndex(activeIndex.value, false);
+            void nextTick(measureRenderedHeights);
           });
         },
       );
@@ -824,12 +1292,14 @@ function createSidebarUI(env) {
           resizeObserver = new ResizeObserver(() => {
             measure();
             if (!browsing.value) scrollToIndex(activeIndex.value, false);
+            void nextTick(measureRenderedHeights);
           });
           resizeObserver.observe(viewportEl.value);
         }
         void nextTick(() => {
           measure();
           scrollToIndex(activeIndex.value, false);
+          void nextTick(measureRenderedHeights);
         });
       });
 
@@ -855,8 +1325,12 @@ function createSidebarUI(env) {
         markBrowsing();
       };
 
-      const onScroll = () => {
+      const onScroll = (event) => {
         if (!isPanel) return;
+        if (isVirtualPanel.value) {
+          scrollTop.value =
+            event?.currentTarget?.scrollTop ?? viewportEl.value?.scrollTop ?? scrollTop.value;
+        }
         if (Date.now() < programmaticUntil) return;
         markBrowsing();
       };
@@ -889,6 +1363,7 @@ function createSidebarUI(env) {
         if (next < 0 || next >= count) next = activeIndex.value >= 0 ? activeIndex.value : 0;
         next = clamp(next + delta, 0, count - 1);
         keyboardIndex.value = next;
+        keyboardActive.value = true;
         markBrowsing();
         scrollToIndex(next, true);
       };
@@ -902,13 +1377,19 @@ function createSidebarUI(env) {
         else if (event.key === "PageUp") moveKeyboard(-3);
         else if (event.key === "Home") {
           keyboardIndex.value = 0;
+          keyboardActive.value = true;
           markBrowsing();
           scrollToIndex(0, true);
         } else if (event.key === "End") {
           keyboardIndex.value = lines.value.length - 1;
+          keyboardActive.value = true;
           markBrowsing();
           scrollToIndex(lines.value.length - 1, true);
         } else if (event.key === "Enter" || event.key === " ") {
+          if (keyboardIndex.value < 0 || keyboardIndex.value >= lines.value.length) {
+            keyboardIndex.value = activeIndex.value >= 0 ? activeIndex.value : 0;
+          }
+          keyboardActive.value = true;
           commitJump(keyboardIndex.value);
         } else if (event.key === "Escape") {
           browsing.value = false;
@@ -924,8 +1405,19 @@ function createSidebarUI(env) {
         const current = activeIndex.value;
         const has = hasLines.value;
         const count = lines.value.length;
+        const virtual = isVirtualPanel.value;
+        const layout = virtual ? lineLayout.value : null;
+        const indexes = [];
+        if (virtual) {
+          const start = clamp(virtualStart.value, 0, count);
+          const end = clamp(virtualEnd.value, start, count);
+          for (let index = start; index < end; index += 1) indexes.push(index);
+        } else {
+          for (let index = 0; index < count; index += 1) indexes.push(index);
+        }
 
-        const lineNodes = lines.value.map((line, index) => {
+        const lineNodes = indexes.map((index) => {
+          const line = lines.value[index];
           const text = String(line?.text ?? "").trim() || " ";
           const time = Number(line?.time);
           const active = index === current;
@@ -962,13 +1454,29 @@ function createSidebarUI(env) {
               "aria-label": isPanel ? (timeLabel ? `${text}，${timeLabel}` : text) : undefined,
               onClick: isPanel ? (event) => onLineClick(event, index) : undefined,
               onDblclick: isPanel ? (event) => onLineDblClick(event, index) : undefined,
+              style: virtual
+                ? {
+                    position: "absolute",
+                    top: `${viewportPad.value + layout.tops[index]}px`,
+                    left: "0",
+                    right: "0",
+                  }
+                : undefined,
             },
             children,
           );
         });
 
         const trackStyle = isPanel
-          ? { paddingTop: `${viewportPad.value}px`, paddingBottom: `${viewportPad.value}px` }
+          ? virtual
+            ? {
+                display: "block",
+                position: "relative",
+                paddingTop: "0px",
+                paddingBottom: "0px",
+                height: `${viewportPad.value * 2 + layout.totalHeight}px`,
+              }
+            : { paddingTop: `${viewportPad.value}px`, paddingBottom: `${viewportPad.value}px` }
           : { transform: `translateY(${(1 - (current >= 0 ? current : 0)) * rowHeight.value}px)` };
 
         const viewport = h(
@@ -999,6 +1507,7 @@ function createSidebarUI(env) {
                 key: `lyrics-${trackKey.value || "empty"}`,
                 class: "ers-lyrics-track",
                 "data-ers-lyric-active": String(current),
+                "data-ers-lyrics-virtualized": virtual ? "true" : "false",
                 style: trackStyle,
               },
               lineNodes,
@@ -1007,6 +1516,45 @@ function createSidebarUI(env) {
         );
 
         if (isPanel) {
+          const offsetToolbar = has
+            ? h("div", { class: "ers-lyrics-toolbar", role: "group", "aria-label": "歌词偏移校准" }, [
+                h("span", { class: "ers-lyrics-offset-label" }, "歌词偏移"),
+                h(
+                  "span",
+                  {
+                    class: "ers-lyrics-offset-value",
+                    title: "正值让歌词延后，负值让歌词提前；按歌曲自动记忆",
+                    "data-ers-lyric-offset-current": String(currentLyricOffset.value),
+                  },
+                  formatLyricOffset(currentLyricOffset.value),
+                ),
+                h(
+                  "div",
+                  { class: "ers-lyrics-offset-buttons" },
+                  LYRIC_OFFSET_PRESETS.map((preset) =>
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        class: classNames(
+                          "ers-lyrics-offset-btn",
+                          preset.delta === null && currentLyricOffset.value !== 0 && "is-reset-available",
+                        ),
+                        "data-ers-lyric-offset": preset.delta === null ? "reset" : String(preset.delta),
+                        title: preset.title,
+                        "aria-label": preset.title,
+                        disabled: !hasTrack.value || !lyricSongKey.value,
+                        onClick: (event) => {
+                          event.stopPropagation();
+                          adjustLyricOffset(preset.delta);
+                        },
+                      },
+                      preset.label,
+                    ),
+                  ),
+                ),
+              ])
+            : null;
           return h(
             "section",
             {
@@ -1035,6 +1583,7 @@ function createSidebarUI(env) {
                   [renderIcon("sequential", 14, 1.9), h("span", "播放列表")],
                 ),
               ]),
+              offsetToolbar,
               has
                 ? viewport
                 : h("div", { class: "ers-lyrics-placeholder ers-lyrics-placeholder--panel" }, [
@@ -1124,9 +1673,26 @@ function createSidebarUI(env) {
       const hoverRatio = ref(null);
       const progressEl = ref(null);
       const volumeWrapEl = ref(null);
+      const volumeButtonEl = ref(null);
+      const volumePopoverEl = ref(null);
       const volumeOpen = ref(false);
       const prevVolume = ref(60);
       let dragPointerId = null;
+
+      const focusVolumeButton = () => {
+        void nextTick(() => {
+          const button = volumeButtonEl.value;
+          if (button && typeof button.focus === "function") button.focus();
+        });
+      };
+      const closeVolume = (restoreFocus = false) => {
+        if (!volumeOpen.value) {
+          if (restoreFocus) focusVolumeButton();
+          return;
+        }
+        volumeOpen.value = false;
+        if (restoreFocus) focusVolumeButton();
+      };
 
       const track = computed(() => readCurrentTrack());
       const hasTrack = computed(() => Boolean(track.value));
@@ -1143,11 +1709,23 @@ function createSidebarUI(env) {
         dragRatio.value = null;
         hoverRatio.value = null;
         dragPointerId = null;
-        volumeOpen.value = false;
+        if (volumeOpen.value) {
+          const focusInside = Boolean(volumePopoverEl.value?.contains(document.activeElement));
+          closeVolume(focusInside);
+        }
       });
       watch(coverUrl, () => {
         coverFailed.value = false;
         coverUseFallback.value = false;
+      });
+      watch(volumeOpen, (open) => {
+        if (!open) return;
+        void nextTick(() => {
+          const popover = volumePopoverEl.value;
+          const slider = popover?.querySelector('input[type="range"]');
+          const target = slider || popover?.querySelector("button:not([disabled])");
+          if (target && typeof target.focus === "function") target.focus();
+        });
       });
 
       const isPlaying = computed(() => Boolean(ctx.player.isPlaying?.value));
@@ -1310,16 +1888,14 @@ function createSidebarUI(env) {
         if (!volumeOpen.value) return;
         const wrap = volumeWrapEl.value;
         if (wrap && event.target instanceof Node && wrap.contains(event.target)) return;
-        volumeOpen.value = false;
+        closeVolume(false);
       };
 
       const onDocumentKeyDown = (event) => {
         if (event.key !== "Escape" || !volumeOpen.value) return;
-        volumeOpen.value = false;
-        const active = document.activeElement;
-        if (active && volumeWrapEl.value?.contains(active) && typeof active.blur === "function") {
-          active.blur();
-        }
+        event.preventDefault();
+        event.stopPropagation();
+        closeVolume(true);
       };
 
       onMounted(() => {
@@ -1635,6 +2211,7 @@ function createSidebarUI(env) {
                 h(
                   "button",
                   {
+                    ref: volumeButtonEl,
                     type: "button",
                     class: classNames(
                       "ers-btn",
@@ -1646,9 +2223,12 @@ function createSidebarUI(env) {
                     "aria-label": `音量 ${volumePercent.value}%，点击打开音量调节`,
                     "aria-expanded": volumeOpen.value ? "true" : "false",
                     "aria-haspopup": "dialog",
+                    "aria-controls": "ers-volume-dialog",
                     disabled: !trackAvailable,
-                    onClick: () => {
-                      volumeOpen.value = !volumeOpen.value;
+                    onClick: (event) => {
+                      event.stopPropagation();
+                      if (volumeOpen.value) closeVolume(true);
+                      else volumeOpen.value = true;
                     },
                   },
                   [renderIcon(isMuted.value ? "mute" : "speaker", 21)],
@@ -1656,10 +2236,19 @@ function createSidebarUI(env) {
                 h(
                   "div",
                   {
+                    ref: volumePopoverEl,
                     class: "ers-volume-pop",
+                    id: "ers-volume-dialog",
                     role: "dialog",
                     "aria-label": "音量调节",
+                    "aria-hidden": volumeOpen.value ? "false" : "true",
                     onClick: (event) => event.stopPropagation(),
+                    onKeydown: (event) => {
+                      if (event.key !== "Escape") return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      closeVolume(true);
+                    },
                   },
                   [
                     h("div", { class: "ers-volume-head" }, [
@@ -1679,7 +2268,15 @@ function createSidebarUI(env) {
                         title: "上下拖动或方向键调节音量",
                         onInput: (event) => setVolumeValue(event.target.value),
                         onChange: (event) => setVolumeValue(event.target.value),
-                        onKeydown: (event) => event.stopPropagation(),
+                        onKeydown: (event) => {
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            closeVolume(true);
+                            return;
+                          }
+                          event.stopPropagation();
+                        },
                         onKeyup: (event) => event.stopPropagation(),
                       }),
                     ]),
@@ -1757,6 +2354,10 @@ function createSidebarUI(env) {
       const contextMenu = ref(null);
       const detailSong = ref(null);
       const queueMenuOpen = ref(false);
+      const queueMenuEl = ref(null);
+      const queueSwitchEl = ref(null);
+      const queueSwitching = ref(false);
+      const queueSwitchingId = ref("");
       let detailReturnIndex = -1;
       let pendingTimer = 0;
       let resizeObserver = null;
@@ -1879,9 +2480,65 @@ function createSidebarUI(env) {
         hoverIndex.value = -1;
       };
 
+      const focusQueueSwitch = () => {
+        void nextTick(() => {
+          const button = queueSwitchEl.value;
+          if (button && typeof button.focus === "function") button.focus();
+        });
+      };
+
+      const closeQueueMenu = (restoreFocus = false) => {
+        if (!queueMenuOpen.value) {
+          if (restoreFocus) focusQueueSwitch();
+          return;
+        }
+        queueMenuOpen.value = false;
+        if (restoreFocus) focusQueueSwitch();
+      };
+
       const closeMenus = () => {
         contextMenu.value = null;
         queueMenuOpen.value = false;
+      };
+
+      watch(queueMenuOpen, (open) => {
+        if (!open) return;
+        void nextTick(() => {
+          const menu = queueMenuEl.value;
+          const items = menu ? Array.from(menu.querySelectorAll("button:not([disabled])")) : [];
+          const target = items[0];
+          if (target && typeof target.focus === "function") target.focus();
+        });
+      });
+
+      const onQueueMenuKeydown = (event) => {
+        const menu = queueMenuEl.value || event.currentTarget;
+        const items = menu ? Array.from(menu.querySelectorAll("button:not([disabled])")) : [];
+        if (!items.length) return;
+        const current = items.indexOf(document.activeElement);
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          event.stopPropagation();
+          items[(current + 1 + items.length) % items.length].focus();
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          event.stopPropagation();
+          items[(current - 1 + items.length) % items.length].focus();
+        } else if (event.key === "Home") {
+          event.preventDefault();
+          event.stopPropagation();
+          items[0].focus();
+        } else if (event.key === "End") {
+          event.preventDefault();
+          event.stopPropagation();
+          items[items.length - 1].focus();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeQueueMenu(true);
+        } else if (event.key === "Tab") {
+          closeQueueMenu(false);
+        }
       };
 
       const measureViewport = () => {
@@ -2206,12 +2863,21 @@ function createSidebarUI(env) {
         }
       };
 
-      const onQueuePick = (item) => {
-        queueMenuOpen.value = false;
-        if (!item) return;
+      const onQueuePick = async (item) => {
+        if (queueSwitching.value) return;
+        if (!item) {
+          closeQueueMenu(true);
+          return;
+        }
         const targetId = toId(item.id ?? item.queueId);
-        if (!targetId || targetId === queueId.value) return;
-        void callPlaylistAction("切换播放列表", async () => {
+        if (!targetId || targetId === queueId.value) {
+          closeQueueMenu(true);
+          return;
+        }
+        closeQueueMenu(false);
+        queueSwitching.value = true;
+        queueSwitchingId.value = targetId;
+        try {
           // 其它播放队列的歌曲可能还按需存在存储里；先加载，否则队列为空。
           try {
             const ensure = ctx.playlist.store?.ensurePlaybackQueueSongsLoaded?.(targetId);
@@ -2220,7 +2886,15 @@ function createSidebarUI(env) {
             console.warn("[echo-right-sidebar] 加载播放列表失败", error);
           }
           await Promise.resolve(ctx.playlist.setActiveQueue?.(targetId));
-        });
+        } catch (error) {
+          console.warn("[echo-right-sidebar] 切换播放列表失败", error);
+          ctx.toast?.danger?.("切换播放列表失败，请稍后重试");
+        } finally {
+          queueSwitching.value = false;
+          queueSwitchingId.value = "";
+          // 切换期间按钮是 disabled，等它恢复可聚焦后再把焦点还回去。
+          focusQueueSwitch();
+        }
       };
 
       const onRowContextMenu = (event, song, index) => {
@@ -2245,7 +2919,9 @@ function createSidebarUI(env) {
       const onDocumentKeydown = (event) => {
         if (event.key !== "Escape") return;
         const menuIndex = contextMenu.value?.index ?? -1;
-        if (contextMenu.value || queueMenuOpen.value) closeMenus();
+        const hadQueueMenu = queueMenuOpen.value;
+        if (contextMenu.value) closeMenus();
+        else if (hadQueueMenu) closeQueueMenu(true);
         if (menuIndex >= 0) void nextTick(() => focusRowByIndex(menuIndex));
         if (detailSong.value) detailSong.value = null;
       };
@@ -2471,9 +3147,12 @@ function createSidebarUI(env) {
               type: "button",
               class: classNames("ers-queue-menu-item", active && "is-active"),
               role: "menuitemradio",
+              tabindex: -1,
               "aria-checked": active ? "true" : "false",
               key: `queue-option-${id}`,
-              onClick: () => onQueuePick(item),
+              onClick: () => {
+                void onQueuePick(item);
+              },
             },
             [
               h("span", { class: "ers-queue-menu-title" }, String(item.title || "播放列表")),
@@ -2491,10 +3170,13 @@ function createSidebarUI(env) {
         return h(
           "div",
           {
+            ref: queueMenuEl,
             class: "ers-queue-menu",
             role: "menu",
+            "aria-label": "切换播放列表",
             "data-ers-queue-menu": "true",
             onClick: (event) => event.stopPropagation(),
+            onKeydown: onQueueMenuKeydown,
           },
           options,
         );
@@ -2608,22 +3290,41 @@ function createSidebarUI(env) {
                   ? h(
                       "button",
                       {
+                        ref: queueSwitchEl,
                         type: "button",
-                        class: "ers-queue-switch",
-                        title: "切换播放列表",
-                        "aria-label": "切换播放列表",
+                        class: classNames("ers-queue-switch", queueSwitching.value && "is-loading"),
+                        title: queueSwitching.value ? "正在切换播放列表…" : "切换播放列表",
+                        "aria-label": queueSwitching.value ? "正在切换播放列表" : "切换播放列表",
                         "aria-haspopup": "menu",
                         "aria-expanded": queueMenuOpen.value ? "true" : "false",
+                        "aria-busy": queueSwitching.value ? "true" : "false",
+                        disabled: queueSwitching.value,
                         onClick: (event) => {
                           event.stopPropagation();
                           contextMenu.value = null;
-                          queueMenuOpen.value = !queueMenuOpen.value;
+                          if (queueMenuOpen.value) closeQueueMenu(true);
+                          else queueMenuOpen.value = true;
                         },
                       },
-                      [renderIcon("expand", 12, 2.2)],
+                      [
+                        queueSwitching.value
+                          ? h("span", { class: "ers-spinner", "aria-hidden": "true" })
+                          : renderIcon("expand", 12, 2.2),
+                      ],
                     )
                   : null,
                 h("span", { class: "ers-queue-count", "data-ers-count": String(count.value) }, countLabel.value),
+                queueSwitching.value
+                  ? h(
+                      "span",
+                      {
+                        class: "ers-queue-switching",
+                        role: "status",
+                        "data-ers-switching-queue": queueSwitchingId.value,
+                      },
+                      "切换中…",
+                    )
+                  : null,
               ]),
               h("div", { class: "ers-queue-tools" }, [
                 h(
@@ -2950,6 +3651,8 @@ function createSidebarUI(env) {
           squeezed.value && "is-now-squeezed",
           tiny.value && "is-now-tiny",
           subsCompact.value && "ers-subs-compact",
+          settings.lyricsTextShadow && "ers-lyric-shadow",
+          settings.lyricsTextStroke && "ers-lyric-stroke",
         );
         const rootStyle = {
           "--ers-split-ratio": String(settings.splitRatio),
@@ -2957,6 +3660,9 @@ function createSidebarUI(env) {
           "--ers-lyric-size": `${settings.lyricsFontSize}px`,
           "--ers-lyric-row-h": `${lyricRowHeight.value}px`,
           "--ers-lyric-lh": String(Number(settings.lyricsLineHeight) || 2),
+          "--ers-lyric-font": lyricFontStack(settings.lyricsFontFamily),
+          "--ers-lyric-weight": String(Number(settings.lyricsFontWeight) || 500),
+          "--ers-lyric-align": settings.lyricsTextAlign === "left" ? "left" : "center",
           "--ers-lyrics-panel-opacity": String(Number(settings.lyricsPanelOpacity) / 100),
           "--ers-lyrics-panel-blur": `${settings.lyricsPanelBlur}px`,
           "--ers-bg-alpha": String(Number(settings.themeBackgroundOpacity) / 100),
@@ -3208,6 +3914,7 @@ export function activate(ctx) {
   const snapshotSettings = () => ({
     ...settings,
     floatBounds: settings.floatBounds ? { ...settings.floatBounds } : null,
+    lyricOffsets: { ...(settings.lyricOffsets || {}) },
   });
 
   const clampWidth = (value) => {
@@ -3300,11 +4007,9 @@ export function activate(ctx) {
       const queues = ctx.playlist.queues?.value;
       const list = Array.isArray(queues) ? queues : [];
       const active = ctx.playlist.activeQueue?.value;
-      const sig = [
-        active?.id,
-        active?.songs?.length,
-        list.map((q) => `${q.id}:${q.songs?.length ?? q.songCount ?? 0}`).join(","),
-      ].join("|");
+      // 签名覆盖队列标题、活动项以及每首歌的标题 / 歌手 / 专辑 / 封面 / 时长，
+      // 重命名播放列表或歌曲元数据变化时也会刷新独立窗口的桥数据。
+      const sig = queueBridgeSignature(list, active?.id ?? active?.queueId);
       if (sig === bridgeQueueSig) return;
       bridgeQueueSig = sig;
       bridgeQueueList = list.map((q) => ({
@@ -3424,6 +4129,12 @@ export function activate(ctx) {
         "lyricsRomanization",
         "lyricsFontSize",
         "lyricsLineHeight",
+        "lyricsFontFamily",
+        "lyricsFontWeight",
+        "lyricsTextAlign",
+        "lyricsTextShadow",
+        "lyricsTextStroke",
+        "lyricOffsets",
         "lyricsPanelOpacity",
         "lyricsPanelBlur",
         "coverBackdropBlur",
@@ -3746,7 +4457,18 @@ export function activate(ctx) {
         if (!Number.isFinite(number)) return;
         settings[key] = clamp(Math.round(number * 100) / 100, min, max);
       };
+      const resetUndo = ref(null);
+      const resetNotice = ref(false);
+      const cloneSettings = (source) => ({
+        ...source,
+        floatBounds: source.floatBounds ? { ...source.floatBounds } : null,
+        lyricOffsets: { ...(source.lyricOffsets || {}) },
+      });
       const resetDefaults = () => {
+        resetUndo.value = {
+          settings: cloneSettings(settings),
+          searchQuery: searchQuery.value,
+        };
         // 保留独立窗口的分离状态、位置和贴边，避免“恢复默认设置”把窗口直接关掉。
         const detached = settings.detached;
         const floatBounds = settings.floatBounds ? { ...settings.floatBounds } : null;
@@ -3757,6 +4479,15 @@ export function activate(ctx) {
         defaults.floatEdge = floatEdge;
         Object.assign(settings, defaults);
         searchQuery.value = "";
+        resetNotice.value = true;
+      };
+      const undoReset = () => {
+        const previous = resetUndo.value;
+        if (!previous) return;
+        Object.assign(settings, normalizePrefs(previous.settings));
+        searchQuery.value = previous.searchQuery || "";
+        resetUndo.value = null;
+        resetNotice.value = false;
       };
 
       const toggleRow = (label, description, key) => ({
@@ -3835,6 +4566,35 @@ export function activate(ctx) {
           [h("span", { class: "ers-preset-label" }, label)],
         );
       };
+
+      const presetChoice = ({ label, description, key, options, current, onPick }) => ({
+        text: `${label} ${description} ${key}`,
+        node: h("div", { class: "ers-setting-block", "data-ers-setting-row": key }, [
+          h("div", { class: "ers-setting-copy" }, [
+            h("span", { class: "ers-setting-title" }, label),
+            h("span", { class: "ers-setting-desc" }, description),
+          ]),
+          h(
+            "div",
+            { class: "ers-presets", role: "group", "aria-label": label },
+            options.map((option) =>
+              h(
+                "button",
+                {
+                  key: `${key}-${String(option.value)}`,
+                  type: "button",
+                  class: classNames("ers-preset", current === option.value && "is-active"),
+                  "aria-pressed": current === option.value ? "true" : "false",
+                  "data-ers-setting": key,
+                  "data-value": String(option.value),
+                  onClick: () => onPick(option.value),
+                },
+                [h("span", { class: "ers-preset-label" }, option.label)],
+              ),
+            ),
+          ),
+        ]),
+      });
 
       const accentOption = (preset) => {
         const active = settings.themeAccent === preset.id;
@@ -4031,6 +4791,87 @@ export function activate(ctx) {
             0.05,
             (value) => value.toFixed(2),
           ),
+          {
+            text: "歌词字体 字体选择 跟随主题 无衬线 衬线 楷体 等宽 lyricsFontFamily",
+            node: h("div", { class: "ers-setting-block", "data-ers-setting-row": "lyricsFontFamily" }, [
+              h("div", { class: "ers-setting-copy" }, [
+                h("span", { class: "ers-setting-title" }, "歌词字体"),
+                h(
+                  "span",
+                  { class: "ers-setting-desc" },
+                  "选择歌词字体：跟随主题，或指定无衬线、衬线、楷体、等宽；三行小歌词与完整歌词面板共用",
+                ),
+              ]),
+              h("div", { class: "ers-select-wrap" }, [
+                h(
+                  "select",
+                  {
+                    class: "ers-select",
+                    "aria-label": "歌词字体",
+                    "data-ers-setting": "lyricsFontFamily",
+                    value: settings.lyricsFontFamily,
+                    onChange: (event) => {
+                      settings.lyricsFontFamily = event.target.value;
+                    },
+                  },
+                  LYRICS_FONT_OPTIONS.map((option) =>
+                    h(
+                      "option",
+                      {
+                        key: option.id,
+                        value: option.id,
+                        selected: settings.lyricsFontFamily === option.id,
+                      },
+                      option.label,
+                    ),
+                  ),
+                ),
+              ]),
+            ]),
+          },
+          presetChoice({
+            label: "歌词字重",
+            description: "调整歌词文字粗细，常规、中等、半粗或加粗；当前句与其它歌词保持一致字重",
+            key: "lyricsFontWeight",
+            options: LYRICS_FONT_WEIGHT_OPTIONS,
+            current: settings.lyricsFontWeight,
+            onPick: (value) => {
+              settings.lyricsFontWeight = value;
+            },
+          }),
+          presetChoice({
+            label: "歌词对齐",
+            description: "歌词在面板和三行小歌词中的对齐方式：居中或左对齐",
+            key: "lyricsTextAlign",
+            options: LYRICS_TEXT_ALIGN_OPTIONS,
+            current: settings.lyricsTextAlign,
+            onPick: (value) => {
+              settings.lyricsTextAlign = value;
+            },
+          }),
+          toggleRow(
+            "歌词文字阴影",
+            "为歌词叠加柔和阴影，在透明背景、关闭毛玻璃或复杂封面上更易读",
+            "lyricsTextShadow",
+          ),
+          toggleRow(
+            "歌词文字描边",
+            "为歌词添加细描边，适合歌词面板完全透明、关闭背景模糊时使用",
+            "lyricsTextStroke",
+          ),
+          {
+            text: "歌词偏移校准 每首歌独立 按歌曲记忆 默认隐藏 悬停显示 lyricOffsets -0.5s -0.1s 归零 +0.1s +0.5s",
+            node: h("div", { class: "ers-setting-block", "data-ers-setting-row": "lyricOffsets" }, [
+              h("div", { class: "ers-setting-copy" }, [
+                h("span", { class: "ers-setting-title" }, "每首歌歌词偏移校准"),
+                h(
+                  "span",
+                  { class: "ers-setting-desc" },
+                  "在完整歌词面板顶部按歌曲微调歌词偏移（±0.5s / ±0.1s / 归零），正值让歌词延后、负值让歌词提前；工具条默认隐藏，光标移到该区域或键盘聚焦时显示；换歌自动恢复各自偏移，并同时作用于当前高亮和点击跳转",
+                ),
+              ]),
+            ]),
+          },
           rangeRow(
             "歌词面板不透明度",
             "完整歌词面板的背景不透明度，0% 完全透明、100% 不透明（默认）",
@@ -4206,6 +5047,21 @@ export function activate(ctx) {
               },
               "恢复默认设置",
             ),
+            resetNotice.value
+              ? h("div", { class: "ers-reset-notice", role: "status" }, [
+                  h("span", { class: "ers-reset-notice-text" }, "已恢复默认设置"),
+                  h("span", { class: "ers-reset-notice-sep", "aria-hidden": "true" }, "·"),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "ers-reset-undo",
+                      onClick: undoReset,
+                    },
+                    "撤销",
+                  ),
+                ])
+              : null,
           ]),
           h(
             "p",

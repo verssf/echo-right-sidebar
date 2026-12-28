@@ -3493,3 +3493,247 @@
     transition: none !important;
   }
 }
+
+/* ==========================================================================
+   v2.5.0：每首歌歌词偏移、歌词可读性、长歌词虚拟化、队列切换加载态、
+           音量/菜单键盘焦点、恢复默认撤销提示
+   ========================================================================== */
+
+.ers-root {
+  --ers-lyric-font: inherit;
+  --ers-lyric-weight: 500;
+  --ers-lyric-align: center;
+  --ers-lyric-shadow: 0 1px 2px rgba(255, 255, 255, 0.72), 0 0 7px rgba(255, 255, 255, 0.4);
+  --ers-lyric-stroke: rgba(255, 255, 255, 0.82);
+}
+
+.dark .ers-root {
+  --ers-lyric-shadow: 0 1px 2px rgba(0, 0, 0, 0.82), 0 0 8px rgba(0, 0, 0, 0.55);
+  --ers-lyric-stroke: rgba(0, 0, 0, 0.86);
+}
+
+.ers-lyric-line {
+  font-family: var(--ers-lyric-font, inherit);
+  font-weight: var(--ers-lyric-weight, 500);
+  text-align: var(--ers-lyric-align, center);
+}
+
+.ers-lyric-line.is-active {
+  font-weight: var(--ers-lyric-weight, 500);
+}
+
+.ers-lyrics-subs {
+  font-family: var(--ers-lyric-font, inherit);
+  text-align: var(--ers-lyric-align, center);
+}
+
+.ers-rail-lyric-text {
+  font-family: var(--ers-lyric-font, inherit);
+}
+
+.ers-root.ers-lyric-shadow .ers-lyric-text,
+.ers-root.ers-lyric-shadow .ers-lyric-translation,
+.ers-root.ers-lyric-shadow .ers-lyric-romanization,
+.ers-root.ers-lyric-shadow .ers-lyrics-sub,
+.ers-root.ers-lyric-shadow .ers-rail-lyric-text {
+  text-shadow: var(--ers-lyric-shadow);
+}
+
+.ers-root.ers-lyric-stroke .ers-lyric-text,
+.ers-root.ers-lyric-stroke .ers-lyric-translation,
+.ers-root.ers-lyric-stroke .ers-lyric-romanization,
+.ers-root.ers-lyric-stroke .ers-lyrics-sub,
+.ers-root.ers-lyric-stroke .ers-rail-lyric-text {
+  -webkit-text-stroke: 0.45px var(--ers-lyric-stroke);
+  paint-order: stroke fill;
+}
+
+/* ---- 完整歌词面板：歌词偏移校准工具条 ---- */
+
+.ers-lyrics-toolbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 0 2px 8px;
+  color: var(--ers-text-2);
+  font-size: 10.5px;
+  line-height: 1.3;
+  opacity: 0;
+  transition: opacity 0.18s var(--ers-ease);
+}
+
+/* 歌词偏移默认不可见；光标移到工具条区域或键盘聚焦到按钮时显示。 */
+.ers-lyrics-toolbar:hover,
+.ers-lyrics-toolbar:focus-within {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ers-lyrics-toolbar {
+    transition: none;
+  }
+}
+
+.ers-lyrics-offset-label {
+  font-weight: 600;
+}
+
+.ers-lyrics-offset-value {
+  min-width: 30px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ers-accent-text);
+}
+
+.ers-lyrics-offset-buttons {
+  display: flex;
+  flex: 1 0 100%;
+  gap: 4px;
+}
+
+.ers-lyrics-offset-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  margin: 0;
+  padding: 0 2px;
+  border: 1px solid var(--ers-border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ers-text);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 0.16s var(--ers-ease),
+    border-color 0.16s var(--ers-ease),
+    color 0.16s var(--ers-ease);
+}
+
+.ers-lyrics-offset-btn:hover:not(:disabled) {
+  background: var(--ers-row-hover);
+  border-color: color-mix(in srgb, var(--ers-accent) 35%, var(--ers-border));
+}
+
+.ers-lyrics-offset-btn:focus-visible {
+  outline: 2px solid var(--ers-accent);
+  outline-offset: 1px;
+}
+
+.ers-lyrics-offset-btn.is-reset-available {
+  color: var(--ers-accent-text);
+  border-color: color-mix(in srgb, var(--ers-accent) 35%, transparent);
+}
+
+.ers-lyrics-offset-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* 虚拟化面板的行使用绝对定位，轨道高度由脚本按行高缓存计算 */
+.ers-lyrics-panel .ers-lyrics-track {
+  will-change: auto;
+}
+
+/* ---- 播放列表切换：加载中 / 防连点 ---- */
+
+.ers-queue-switch:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.ers-queue-switch .ers-spinner {
+  width: 12px;
+  height: 12px;
+  border-width: 1.6px;
+  border-color: color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+}
+
+.ers-queue-switching {
+  flex: none;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--ers-text-2);
+  white-space: nowrap;
+}
+
+/* ---- 设置面板：字体下拉框与恢复默认撤销提示 ---- */
+
+.ers-select-wrap {
+  display: flex;
+}
+
+.ers-select {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--color-text-main, var(--text-main, #1f2329)) 16%, transparent);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text-main, var(--text-main, #1f2329));
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.ers-select:focus-visible {
+  outline: 2px solid var(--color-primary, #2f86f6);
+  outline-offset: 2px;
+}
+
+.ers-setting-footer {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ers-reset-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 5px 0 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-primary, #2f86f6) 11%, transparent);
+  color: var(--color-text-main, var(--text-main, #1f2329));
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.ers-reset-notice-sep {
+  opacity: 0.5;
+}
+
+.ers-reset-undo {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 24px;
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--color-primary, #2f86f6) 42%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-primary-text, var(--color-primary, #2f86f6));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
+.ers-reset-undo:hover {
+  background: color-mix(in srgb, var(--color-primary, #2f86f6) 14%, transparent);
+}
+
+.ers-reset-undo:focus-visible {
+  outline: 2px solid var(--color-primary, #2f86f6);
+  outline-offset: 2px;
+}

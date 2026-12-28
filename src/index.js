@@ -35,6 +35,10 @@ import {
   rowMatchesId,
   getCoverUrl,
   getCoverFallbackUrl,
+  queueBridgeSignature,
+  LYRICS_FONT_OPTIONS,
+  LYRICS_FONT_WEIGHT_OPTIONS,
+  LYRICS_TEXT_ALIGN_OPTIONS,
 } from "./sidebar-ui.js";
 
 export function activate(ctx) {
@@ -51,6 +55,7 @@ export function activate(ctx) {
   const snapshotSettings = () => ({
     ...settings,
     floatBounds: settings.floatBounds ? { ...settings.floatBounds } : null,
+    lyricOffsets: { ...(settings.lyricOffsets || {}) },
   });
 
   const clampWidth = (value) => {
@@ -143,11 +148,9 @@ export function activate(ctx) {
       const queues = ctx.playlist.queues?.value;
       const list = Array.isArray(queues) ? queues : [];
       const active = ctx.playlist.activeQueue?.value;
-      const sig = [
-        active?.id,
-        active?.songs?.length,
-        list.map((q) => `${q.id}:${q.songs?.length ?? q.songCount ?? 0}`).join(","),
-      ].join("|");
+      // 签名覆盖队列标题、活动项以及每首歌的标题 / 歌手 / 专辑 / 封面 / 时长，
+      // 重命名播放列表或歌曲元数据变化时也会刷新独立窗口的桥数据。
+      const sig = queueBridgeSignature(list, active?.id ?? active?.queueId);
       if (sig === bridgeQueueSig) return;
       bridgeQueueSig = sig;
       bridgeQueueList = list.map((q) => ({
@@ -267,6 +270,12 @@ export function activate(ctx) {
         "lyricsRomanization",
         "lyricsFontSize",
         "lyricsLineHeight",
+        "lyricsFontFamily",
+        "lyricsFontWeight",
+        "lyricsTextAlign",
+        "lyricsTextShadow",
+        "lyricsTextStroke",
+        "lyricOffsets",
         "lyricsPanelOpacity",
         "lyricsPanelBlur",
         "coverBackdropBlur",
@@ -589,7 +598,18 @@ export function activate(ctx) {
         if (!Number.isFinite(number)) return;
         settings[key] = clamp(Math.round(number * 100) / 100, min, max);
       };
+      const resetUndo = ref(null);
+      const resetNotice = ref(false);
+      const cloneSettings = (source) => ({
+        ...source,
+        floatBounds: source.floatBounds ? { ...source.floatBounds } : null,
+        lyricOffsets: { ...(source.lyricOffsets || {}) },
+      });
       const resetDefaults = () => {
+        resetUndo.value = {
+          settings: cloneSettings(settings),
+          searchQuery: searchQuery.value,
+        };
         // 保留独立窗口的分离状态、位置和贴边，避免“恢复默认设置”把窗口直接关掉。
         const detached = settings.detached;
         const floatBounds = settings.floatBounds ? { ...settings.floatBounds } : null;
@@ -600,6 +620,15 @@ export function activate(ctx) {
         defaults.floatEdge = floatEdge;
         Object.assign(settings, defaults);
         searchQuery.value = "";
+        resetNotice.value = true;
+      };
+      const undoReset = () => {
+        const previous = resetUndo.value;
+        if (!previous) return;
+        Object.assign(settings, normalizePrefs(previous.settings));
+        searchQuery.value = previous.searchQuery || "";
+        resetUndo.value = null;
+        resetNotice.value = false;
       };
 
       const toggleRow = (label, description, key) => ({
@@ -678,6 +707,35 @@ export function activate(ctx) {
           [h("span", { class: "ers-preset-label" }, label)],
         );
       };
+
+      const presetChoice = ({ label, description, key, options, current, onPick }) => ({
+        text: `${label} ${description} ${key}`,
+        node: h("div", { class: "ers-setting-block", "data-ers-setting-row": key }, [
+          h("div", { class: "ers-setting-copy" }, [
+            h("span", { class: "ers-setting-title" }, label),
+            h("span", { class: "ers-setting-desc" }, description),
+          ]),
+          h(
+            "div",
+            { class: "ers-presets", role: "group", "aria-label": label },
+            options.map((option) =>
+              h(
+                "button",
+                {
+                  key: `${key}-${String(option.value)}`,
+                  type: "button",
+                  class: classNames("ers-preset", current === option.value && "is-active"),
+                  "aria-pressed": current === option.value ? "true" : "false",
+                  "data-ers-setting": key,
+                  "data-value": String(option.value),
+                  onClick: () => onPick(option.value),
+                },
+                [h("span", { class: "ers-preset-label" }, option.label)],
+              ),
+            ),
+          ),
+        ]),
+      });
 
       const accentOption = (preset) => {
         const active = settings.themeAccent === preset.id;
@@ -874,6 +932,87 @@ export function activate(ctx) {
             0.05,
             (value) => value.toFixed(2),
           ),
+          {
+            text: "歌词字体 字体选择 跟随主题 无衬线 衬线 楷体 等宽 lyricsFontFamily",
+            node: h("div", { class: "ers-setting-block", "data-ers-setting-row": "lyricsFontFamily" }, [
+              h("div", { class: "ers-setting-copy" }, [
+                h("span", { class: "ers-setting-title" }, "歌词字体"),
+                h(
+                  "span",
+                  { class: "ers-setting-desc" },
+                  "选择歌词字体：跟随主题，或指定无衬线、衬线、楷体、等宽；三行小歌词与完整歌词面板共用",
+                ),
+              ]),
+              h("div", { class: "ers-select-wrap" }, [
+                h(
+                  "select",
+                  {
+                    class: "ers-select",
+                    "aria-label": "歌词字体",
+                    "data-ers-setting": "lyricsFontFamily",
+                    value: settings.lyricsFontFamily,
+                    onChange: (event) => {
+                      settings.lyricsFontFamily = event.target.value;
+                    },
+                  },
+                  LYRICS_FONT_OPTIONS.map((option) =>
+                    h(
+                      "option",
+                      {
+                        key: option.id,
+                        value: option.id,
+                        selected: settings.lyricsFontFamily === option.id,
+                      },
+                      option.label,
+                    ),
+                  ),
+                ),
+              ]),
+            ]),
+          },
+          presetChoice({
+            label: "歌词字重",
+            description: "调整歌词文字粗细，常规、中等、半粗或加粗；当前句与其它歌词保持一致字重",
+            key: "lyricsFontWeight",
+            options: LYRICS_FONT_WEIGHT_OPTIONS,
+            current: settings.lyricsFontWeight,
+            onPick: (value) => {
+              settings.lyricsFontWeight = value;
+            },
+          }),
+          presetChoice({
+            label: "歌词对齐",
+            description: "歌词在面板和三行小歌词中的对齐方式：居中或左对齐",
+            key: "lyricsTextAlign",
+            options: LYRICS_TEXT_ALIGN_OPTIONS,
+            current: settings.lyricsTextAlign,
+            onPick: (value) => {
+              settings.lyricsTextAlign = value;
+            },
+          }),
+          toggleRow(
+            "歌词文字阴影",
+            "为歌词叠加柔和阴影，在透明背景、关闭毛玻璃或复杂封面上更易读",
+            "lyricsTextShadow",
+          ),
+          toggleRow(
+            "歌词文字描边",
+            "为歌词添加细描边，适合歌词面板完全透明、关闭背景模糊时使用",
+            "lyricsTextStroke",
+          ),
+          {
+            text: "歌词偏移校准 每首歌独立 按歌曲记忆 默认隐藏 悬停显示 lyricOffsets -0.5s -0.1s 归零 +0.1s +0.5s",
+            node: h("div", { class: "ers-setting-block", "data-ers-setting-row": "lyricOffsets" }, [
+              h("div", { class: "ers-setting-copy" }, [
+                h("span", { class: "ers-setting-title" }, "每首歌歌词偏移校准"),
+                h(
+                  "span",
+                  { class: "ers-setting-desc" },
+                  "在完整歌词面板顶部按歌曲微调歌词偏移（±0.5s / ±0.1s / 归零），正值让歌词延后、负值让歌词提前；工具条默认隐藏，光标移到该区域或键盘聚焦时显示；换歌自动恢复各自偏移，并同时作用于当前高亮和点击跳转",
+                ),
+              ]),
+            ]),
+          },
           rangeRow(
             "歌词面板不透明度",
             "完整歌词面板的背景不透明度，0% 完全透明、100% 不透明（默认）",
@@ -1049,6 +1188,21 @@ export function activate(ctx) {
               },
               "恢复默认设置",
             ),
+            resetNotice.value
+              ? h("div", { class: "ers-reset-notice", role: "status" }, [
+                  h("span", { class: "ers-reset-notice-text" }, "已恢复默认设置"),
+                  h("span", { class: "ers-reset-notice-sep", "aria-hidden": "true" }, "·"),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "ers-reset-undo",
+                      onClick: undoReset,
+                    },
+                    "撤销",
+                  ),
+                ])
+              : null,
           ]),
           h(
             "p",
