@@ -161,7 +161,7 @@ const songDuration = (song) => {
   return value > 10000 ? value / 1000 : value;
 };
 
-const getCoverUrl = (song) => {
+const pickCoverUrl = (song) => {
   if (!song) return "";
   const raw =
     song.coverUrl ||
@@ -175,8 +175,34 @@ const getCoverUrl = (song) => {
   let url = String(raw).trim();
   if (!url) return "";
   if (url.startsWith("//")) url = `https:${url}`;
+  return url;
+};
+
+const getCoverUrl = (song) => {
+  let url = pickCoverUrl(song);
   if (/^http:\/\//i.test(url)) url = url.replace(/^http:/i, "https:");
   return url;
+};
+
+/** 封面优先用 https；加载失败时可回退到这个原始地址（仅当原始地址是 http:// 时不同）。 */
+const getCoverFallbackUrl = (song) => {
+  const explicit =
+    song && typeof song.coverFallbackUrl === "string" ? String(song.coverFallbackUrl).trim() : "";
+  if (explicit) return explicit.startsWith("//") ? `https:${explicit}` : explicit;
+  return pickCoverUrl(song);
+};
+
+/** 统一从歌曲对象里取 ID，兼容宿主不同的字段命名。 */
+const songIdOf = (song) => {
+  if (!song) return "";
+  return (
+    toId(song.id) ||
+    toId(song.songId) ||
+    toId(song.mixSongId) ||
+    toId(song.fileId) ||
+    toId(song.hash) ||
+    toId(song.sourceId)
+  );
 };
 
 const rowMatchesId = (song, id) => {
@@ -243,7 +269,7 @@ function normalizePrefs(saved) {
     out.themeAccentColor = saved.themeAccentColor;
   }
   if (saved.themeBackgroundOpacity !== undefined && Number.isFinite(Number(saved.themeBackgroundOpacity))) {
-    out.themeBackgroundOpacity = clamp(Math.round(Number(saved.themeBackgroundOpacity)), 30, 100);
+    out.themeBackgroundOpacity = clamp(Math.round(Number(saved.themeBackgroundOpacity)), 40, 100);
   }
   if (typeof saved.detached === "boolean") out.detached = saved.detached;
   out.floatBounds = sanitizeFloatBounds(saved.floatBounds);
@@ -649,19 +675,27 @@ function createSidebarUI(env) {
     name: "EchoRightSidebarAmbient",
     setup() {
       const failed = ref(false);
+      const useFallback = ref(false);
       const coverUrl = computed(() => getCoverUrl(readCurrentTrack()));
+      const fallbackUrl = computed(() => getCoverFallbackUrl(readCurrentTrack()));
+      const coverSrc = computed(() => (useFallback.value ? fallbackUrl.value : coverUrl.value));
       watch(coverUrl, () => {
         failed.value = false;
+        useFallback.value = false;
       });
       return () =>
         h("div", { class: "ers-ambient", "aria-hidden": "true" }, [
-          coverUrl.value && !failed.value && settings.coverBackdropBlur !== false
+          coverSrc.value && !failed.value && settings.coverBackdropBlur !== false
             ? h("img", {
                 class: "ers-ambient-img",
-                src: coverUrl.value,
+                src: coverSrc.value,
                 alt: "",
                 draggable: false,
                 onError: () => {
+                  if (!useFallback.value && fallbackUrl.value && fallbackUrl.value !== coverUrl.value) {
+                    useFallback.value = true;
+                    return;
+                  }
                   failed.value = true;
                 },
               })
@@ -1085,6 +1119,7 @@ function createSidebarUI(env) {
     props: { lyricsAutoHidden: { type: Boolean, default: false } },
     setup(props) {
       const coverFailed = ref(false);
+      const coverUseFallback = ref(false);
       const dragRatio = ref(null);
       const hoverRatio = ref(null);
       const progressEl = ref(null);
@@ -1099,9 +1134,12 @@ function createSidebarUI(env) {
       const title = computed(() => (hasTrack.value ? songTitle(track.value) : "未在播放"));
       const artist = computed(() => (hasTrack.value ? songArtist(track.value) : "挑一首歌开始吧"));
       const coverUrl = computed(() => getCoverUrl(track.value));
+      const coverFallbackUrl = computed(() => getCoverFallbackUrl(track.value));
+      const coverSrc = computed(() => (coverUseFallback.value ? coverFallbackUrl.value : coverUrl.value));
 
       watch(trackKeyLocal, () => {
         coverFailed.value = false;
+        coverUseFallback.value = false;
         dragRatio.value = null;
         hoverRatio.value = null;
         dragPointerId = null;
@@ -1109,6 +1147,7 @@ function createSidebarUI(env) {
       });
       watch(coverUrl, () => {
         coverFailed.value = false;
+        coverUseFallback.value = false;
       });
 
       const isPlaying = computed(() => Boolean(ctx.player.isPlaying?.value));
@@ -1379,7 +1418,7 @@ function createSidebarUI(env) {
 
       return () => {
         const trackAvailable = hasTrack.value;
-        const hasCover = Boolean(coverUrl.value) && !coverFailed.value;
+        const hasCover = Boolean(coverSrc.value) && !coverFailed.value;
         const spinning = settings.rotateCover && isPlaying.value && trackAvailable;
         const coverClass = classNames(
           "ers-cover",
@@ -1420,11 +1459,19 @@ function createSidebarUI(env) {
                 hasCover
                   ? h("img", {
                       class: "ers-cover-img",
-                      src: coverUrl.value,
+                      src: coverSrc.value,
                       alt: "",
                       draggable: false,
                       decoding: "async",
                       onError: () => {
+                        if (
+                          !coverUseFallback.value &&
+                          coverFallbackUrl.value &&
+                          coverFallbackUrl.value !== coverUrl.value
+                        ) {
+                          coverUseFallback.value = true;
+                          return;
+                        }
                         coverFailed.value = true;
                       },
                     })
@@ -1610,7 +1657,7 @@ function createSidebarUI(env) {
                   "div",
                   {
                     class: "ers-volume-pop",
-                    role: "group",
+                    role: "dialog",
                     "aria-label": "音量调节",
                     onClick: (event) => event.stopPropagation(),
                   },
@@ -1696,16 +1743,21 @@ function createSidebarUI(env) {
     setup() {
       const listEl = ref(null);
       const searchInputEl = ref(null);
+      const detailDialogEl = ref(null);
+      const detailCloseEl = ref(null);
+      const ctxMenuEl = ref(null);
       const scrollTop = ref(0);
       const viewportHeight = ref(600);
       const pendingIndex = ref(-1);
       const searchOpen = ref(false);
       const searchQuery = ref("");
       const failedCovers = reactive(new Set());
+      const fallbackCovers = reactive(new Set());
       const hoverIndex = ref(-1);
       const contextMenu = ref(null);
       const detailSong = ref(null);
       const queueMenuOpen = ref(false);
+      let detailReturnIndex = -1;
       let pendingTimer = 0;
       let resizeObserver = null;
 
@@ -2009,22 +2061,71 @@ function createSidebarUI(env) {
         }
       };
 
-      const openContextMenu = (event, song, index) => {
-        if (event && typeof event.preventDefault === "function") event.preventDefault();
-        if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+      const focusRowByIndex = (index) => {
+        if (!Number.isInteger(index) || index < 0) return;
+        const root = listEl.value;
+        const row = root ? root.querySelector(`[data-queue-index="${index}"]`) : null;
+        if (row && typeof row.focus === "function") row.focus();
+      };
+
+      const openContextMenuAt = (x, y, song, index) => {
         queueMenuOpen.value = false;
-        const x = Number(event?.clientX) || 0;
-        const y = Number(event?.clientY) || 0;
         contextMenu.value = {
           song,
           index,
-          x: clamp(x, 8, Math.max(8, window.innerWidth - 196)),
-          y: clamp(y, 8, Math.max(8, window.innerHeight - 190)),
+          x: clamp(Number(x) || 0, 8, Math.max(8, window.innerWidth - 196)),
+          y: clamp(Number(y) || 0, 8, Math.max(8, window.innerHeight - 190)),
         };
+      };
+
+      const openContextMenu = (event, song, index) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+        openContextMenuAt(event?.clientX, event?.clientY, song, index);
       };
 
       const closeContextMenu = () => {
         contextMenu.value = null;
+      };
+
+      watch(contextMenu, (menu) => {
+        if (!menu) return;
+        void nextTick(() => {
+          const first = ctxMenuEl.value?.querySelector("button:not([disabled])");
+          if (first && typeof first.focus === "function") first.focus();
+        });
+      });
+
+      const onContextMenuKeydown = (event) => {
+        const menuEl = ctxMenuEl.value || event.currentTarget;
+        const items = menuEl ? Array.from(menuEl.querySelectorAll("button:not([disabled])")) : [];
+        if (!items.length) return;
+        const current = items.indexOf(document.activeElement);
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          event.stopPropagation();
+          items[(current + 1 + items.length) % items.length].focus();
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          event.stopPropagation();
+          items[(current - 1 + items.length) % items.length].focus();
+        } else if (event.key === "Home") {
+          event.preventDefault();
+          event.stopPropagation();
+          items[0].focus();
+        } else if (event.key === "End") {
+          event.preventDefault();
+          event.stopPropagation();
+          items[items.length - 1].focus();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          const index = contextMenu.value?.index ?? -1;
+          closeContextMenu();
+          void nextTick(() => focusRowByIndex(index));
+        } else if (event.key === "Tab") {
+          closeContextMenu();
+        }
       };
 
       const handlePlayNext = async () => {
@@ -2040,7 +2141,7 @@ function createSidebarUI(env) {
         closeContextMenu();
         if (menu.index === rawActiveIndex.value) return;
         await callPlaylistAction("从队列移除", () => {
-          const id = toId(menu.song?.id);
+          const id = songIdOf(menu.song);
           if (!id) throw new Error("歌曲 ID 为空");
           return ctx.playlist.remove?.(id, queueId.value || undefined);
         });
@@ -2059,8 +2160,50 @@ function createSidebarUI(env) {
       const handleViewDetail = () => {
         const menu = contextMenu.value;
         if (!menu) return;
+        detailReturnIndex = menu.index;
         detailSong.value = menu.song;
         closeContextMenu();
+      };
+
+      watch(detailSong, (song) => {
+        if (song) {
+          void nextTick(() => {
+            const target = detailCloseEl.value || detailDialogEl.value;
+            if (target && typeof target.focus === "function") target.focus();
+          });
+          return;
+        }
+        const index = detailReturnIndex;
+        detailReturnIndex = -1;
+        void nextTick(() => focusRowByIndex(index));
+      });
+
+      const onDetailDialogKeydown = (event) => {
+        if (event.key !== "Tab") return;
+        const dialog = detailDialogEl.value;
+        if (!dialog) return;
+        const nodes = Array.from(
+          dialog.querySelectorAll(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (!nodes.length) {
+          event.preventDefault();
+          if (typeof dialog.focus === "function") dialog.focus();
+          return;
+        }
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          if (active === first || !dialog.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialog.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
       };
 
       const onQueuePick = (item) => {
@@ -2101,7 +2244,9 @@ function createSidebarUI(env) {
 
       const onDocumentKeydown = (event) => {
         if (event.key !== "Escape") return;
+        const menuIndex = contextMenu.value?.index ?? -1;
         if (contextMenu.value || queueMenuOpen.value) closeMenus();
+        if (menuIndex >= 0) void nextTick(() => focusRowByIndex(menuIndex));
         if (detailSong.value) detailSong.value = null;
       };
 
@@ -2114,13 +2259,19 @@ function createSidebarUI(env) {
         }
         if (pendingIndex.value === index) return;
 
+        const songId = songIdOf(song);
+        if (!songId) {
+          ctx.toast?.danger?.("未找到歌曲 ID，无法切歌");
+          return;
+        }
+
         pendingIndex.value = index;
         armPendingTimer();
         try {
           const sourceQueueId = toId(queue.value?.id);
           const options = { autoPlay: true };
           if (sourceQueueId) options.sourceQueueId = sourceQueueId;
-          const result = ctx.player.playTrack?.(String(song.id), options);
+          const result = ctx.player.playTrack?.(songId, options);
           await Promise.resolve(result);
         } catch (error) {
           console.warn("[echo-right-sidebar] 切歌失败", error);
@@ -2155,8 +2306,11 @@ function createSidebarUI(env) {
         const name = songTitle(song);
         const artist = songArtist(song);
         const cover = getCoverUrl(song);
+        const coverFallback = getCoverFallbackUrl(song);
         const coverKey = `${index}|${cover}`;
-        const showCover = Boolean(cover) && !failedCovers.has(coverKey);
+        const useCoverFallback = fallbackCovers.has(coverKey);
+        const coverSrc = useCoverFallback ? coverFallback : cover;
+        const showCover = Boolean(coverSrc) && !failedCovers.has(coverKey);
         const showCoverSlot = settings.queueCover;
         const hovered = hoverIndex.value === index;
         const album = songAlbum(song);
@@ -2175,7 +2329,7 @@ function createSidebarUI(env) {
         return h(
           "button",
           {
-            key: `${toId(queue.value?.id) || "queue"}:${toId(song.id) || index}:${index}`,
+            key: `${toId(queue.value?.id) || "queue"}:${songIdOf(song) || index}:${index}`,
             type: "button",
             class: classNames(
               "ers-row",
@@ -2183,12 +2337,26 @@ function createSidebarUI(env) {
               activePlaying && "is-playing",
               !showCoverSlot && "is-no-cover",
             ),
-            role: "listitem",
             "data-queue-index": index,
             "aria-current": active ? "true" : undefined,
             "aria-label": rowTitle,
             onClick: () => {
               void handleRowClick(song, index);
+            },
+            onKeydown: (event) => {
+              if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                event.preventDefault();
+                event.stopPropagation();
+                const rect = event.currentTarget?.getBoundingClientRect?.();
+                if (rect) {
+                  openContextMenuAt(
+                    rect.left + Math.min(96, Math.max(24, rect.width / 2)),
+                    rect.top + rect.height / 2,
+                    song,
+                    index,
+                  );
+                }
+              }
             },
             onPointerenter: (event) => onRowEnter(event, song, index),
             onPointerleave: (event) => onRowLeave(event, index),
@@ -2214,12 +2382,16 @@ function createSidebarUI(env) {
                       showCover
                         ? h("img", {
                             class: "ers-row-cover-img",
-                            src: cover,
+                            src: coverSrc,
                             alt: "",
                             loading: "lazy",
                             decoding: "async",
                             draggable: false,
                             onError: () => {
+                              if (!useCoverFallback && coverFallback && coverFallback !== cover) {
+                                fallbackCovers.add(coverKey);
+                                return;
+                              }
                               failedCovers.add(coverKey);
                             },
                           })
@@ -2261,12 +2433,14 @@ function createSidebarUI(env) {
         return h(
           "div",
           {
+            ref: ctxMenuEl,
             class: "ers-ctx-menu",
             role: "menu",
             "data-ers-context-menu": "true",
             style: { left: `${menu.x}px`, top: `${menu.y}px` },
             onClick: (event) => event.stopPropagation(),
             onContextmenu: (event) => event.preventDefault(),
+            onKeydown: onContextMenuKeydown,
           },
           [
             item("下一首播放", handlePlayNext, { icon: "play" }),
@@ -2365,11 +2539,14 @@ function createSidebarUI(env) {
             h(
               "div",
               {
+                ref: detailDialogEl,
                 class: "ers-detail-dialog",
                 role: "dialog",
                 "aria-modal": "true",
                 "aria-label": "歌曲详情",
+                tabindex: "-1",
                 onClick: (event) => event.stopPropagation(),
+                onKeydown: onDetailDialogKeydown,
               },
               [
                 h("div", { class: "ers-detail-eyebrow" }, "歌曲详情"),
@@ -2391,6 +2568,7 @@ function createSidebarUI(env) {
                   h(
                     "button",
                     {
+                      ref: detailCloseEl,
                       type: "button",
                       class: "ers-detail-btn is-primary",
                       onClick: () => {
@@ -2534,7 +2712,7 @@ function createSidebarUI(env) {
               {
                 ref: listEl,
                 class: classNames("ers-queue-list", showLocatePill.value && "has-pill"),
-                role: "list",
+                role: "group",
                 "aria-label": "当前播放队列",
                 onScroll,
               },
@@ -2609,14 +2787,18 @@ function createSidebarUI(env) {
       const rootEl = ref(null);
       const rootHeight = ref(0);
       const railCoverFailed = ref(false);
+      const railCoverFallback = ref(false);
       const railTrack = computed(() => readCurrentTrack());
       const railCover = computed(() => getCoverUrl(railTrack.value));
+      const railCoverRaw = computed(() => getCoverFallbackUrl(railTrack.value));
+      const railCoverSrc = computed(() => (railCoverFallback.value ? railCoverRaw.value : railCover.value));
       const railPlaying = computed(() => Boolean(ctx.player.isPlaying?.value));
       const splitDrag = ref(null);
       let resizeObserver = null;
 
       watch(railCover, () => {
         railCoverFailed.value = false;
+        railCoverFallback.value = false;
       });
 
       const measureRoot = () => {
@@ -2841,14 +3023,22 @@ function createSidebarUI(env) {
                     onClick: expand,
                   },
                   [
-                    railCover.value && !railCoverFailed.value
+                    railCoverSrc.value && !railCoverFailed.value
                       ? h("img", {
                           class: "ers-rail-cover-img",
-                          src: railCover.value,
+                          src: railCoverSrc.value,
                           alt: "",
                           draggable: false,
                           decoding: "async",
                           onError: () => {
+                            if (
+                              !railCoverFallback.value &&
+                              railCoverRaw.value &&
+                              railCoverRaw.value !== railCover.value
+                            ) {
+                              railCoverFallback.value = true;
+                              return;
+                            }
                             railCoverFailed.value = true;
                           },
                         })
@@ -3042,6 +3232,19 @@ export function activate(ctx) {
     }, 180);
   }
 
+  function startMailboxTimer() {
+    if (mailboxTimer || disposed) return;
+    mailboxTimer = setInterval(() => {
+      void drainWindowMailbox();
+    }, 280);
+  }
+
+  function stopMailboxTimer() {
+    if (!mailboxTimer) return;
+    clearInterval(mailboxTimer);
+    mailboxTimer = 0;
+  }
+
   async function loadSettings() {
     try {
       // 每次插件激活都清空上一轮遗留的窗口消息，避免旧消息被重复处理
@@ -3051,11 +3254,11 @@ export function activate(ctx) {
     } catch (error) {
       console.warn("[echo-right-sidebar] 读取设置失败", error);
     }
-    writeBridge();
-    if (!mailboxTimer) {
-      mailboxTimer = setInterval(() => {
-        void drainWindowMailbox();
-      }, 280);
+    if (disposed) return;
+    // 只有独立窗口存在时才需要轮询消息邮箱与写桥快照；停靠状态保持零轮询。
+    if (settings.detached) {
+      startMailboxTimer();
+      writeBridge();
     }
   }
 
@@ -3115,7 +3318,7 @@ export function activate(ctx) {
       const meta = {};
       for (const queue of list) {
         for (const song of queue.songs ?? []) {
-          const id = String(song?.id ?? "");
+          const id = songIdOf(song);
           if (!id) continue;
           meta[id] = { album: songAlbum(song), duration: songDuration(song) };
         }
@@ -3133,7 +3336,35 @@ export function activate(ctx) {
       const q = ctx.playlist.activeQueue?.value;
       if (!q) return;
       const songs = Array.isArray(q.songs) ? q.songs : [];
-      const sig = [q.id, q.title, q.currentTrackId, songs.map((song) => song?.id).join(",")].join("|");
+      const rows = songs.map((song) => ({
+        id: songIdOf(song),
+        songId: songIdOf(song),
+        title: songTitle(song),
+        artist: songArtist(song),
+        coverUrl: getCoverUrl(song),
+        coverFallbackUrl: getCoverFallbackUrl(song),
+        album: songAlbum(song),
+        duration: songDuration(song),
+      }));
+      // 签名覆盖标题、封面、专辑、时长，避免只换元数据时独立窗口不刷新。
+      const sig = [
+        q.id,
+        q.title,
+        q.currentTrackId,
+        rows
+          .map((row) =>
+            [
+              row.id,
+              row.title,
+              row.artist,
+              row.coverUrl,
+              row.coverFallbackUrl,
+              row.album,
+              row.duration,
+            ].join("\u0001"),
+          )
+          .join("\u0002"),
+      ].join("\u0003");
       if (sig === lastWindowQueueSig) return;
       lastWindowQueueSig = sig;
       const result = ctx.storage.set(WINDOW_QUEUE_KEY, {
@@ -3141,15 +3372,7 @@ export function activate(ctx) {
         id: String(q.id ?? ""),
         title: String(q.title ?? ""),
         currentTrackId: String(q.currentTrackId ?? ""),
-        songs: songs.map((song) => ({
-          id: String(song?.id ?? ""),
-          songId: String(song?.id ?? ""),
-          title: songTitle(song),
-          artist: songArtist(song),
-          coverUrl: getCoverUrl(song),
-          album: songAlbum(song),
-          duration: songDuration(song),
-        })),
+        songs: rows,
       });
       if (result && typeof result.catch === "function") result.catch(() => {});
     } catch {
@@ -3158,7 +3381,7 @@ export function activate(ctx) {
   }
 
   function writeBridge() {
-    if (disposed) return;
+    if (disposed || !settings.detached) return;
     bridgeSeq += 1;
     refreshBridgeQueue();
     writeWindowQueueSnapshot();
@@ -3246,7 +3469,7 @@ export function activate(ctx) {
         } catch {
           songs = [];
         }
-        const song = songs.find((item) => String(item?.id) === String(data.songId));
+        const song = songs.find((item) => rowMatchesId(item, String(data.songId)));
         if (song) {
           const result = ctx.playlist.playNext?.(song);
           if (result && typeof result.catch === "function") {
@@ -3284,7 +3507,7 @@ export function activate(ctx) {
   }
 
   async function drainWindowMailbox() {
-    if (disposed || mailboxBusy) return;
+    if (disposed || mailboxBusy || !settings.detached) return;
     mailboxBusy = true;
     try {
       const mailbox = await ctx.storage.get(WINDOW_MAILBOX_KEY);
@@ -3408,14 +3631,20 @@ export function activate(ctx) {
     }
   }
 
-  watch(
+  const stopDetachedWatch = watch(
     () => settings.detached,
-    () => {
+    (value) => {
+      if (value) {
+        startMailboxTimer();
+        writeBridge();
+      } else {
+        stopMailboxTimer();
+      }
       void syncDetachedWindow();
     },
   );
 
-  watch(
+  const stopTopWatch = watch(
     () => settings.floatAlwaysOnTop,
     (value) => {
       if (!settings.detached || !ctx.windows || typeof ctx.windows.show !== "function") return;
@@ -3451,7 +3680,7 @@ export function activate(ctx) {
   /* 全部设置统一保存 + 同步给独立窗口                                     */
   /* ------------------------------------------------------------------ */
 
-  watch(
+  const stopSettingsWatch = watch(
     settings,
     () => {
       scheduleSave();
@@ -3467,6 +3696,7 @@ export function activate(ctx) {
   const stopQueueBridgeWatch = watch(
     () => [ctx.playlist?.activeQueue?.value, ctx.playlist?.queues?.value],
     () => writeBridge(),
+    { deep: true },
   );
 
   /* ------------------------------------------------------------------ */
@@ -3517,7 +3747,15 @@ export function activate(ctx) {
         settings[key] = clamp(Math.round(number * 100) / 100, min, max);
       };
       const resetDefaults = () => {
-        Object.assign(settings, normalizePrefs(null));
+        // 保留独立窗口的分离状态、位置和贴边，避免“恢复默认设置”把窗口直接关掉。
+        const detached = settings.detached;
+        const floatBounds = settings.floatBounds ? { ...settings.floatBounds } : null;
+        const floatEdge = settings.floatEdge;
+        const defaults = normalizePrefs(null);
+        defaults.detached = detached;
+        defaults.floatBounds = floatBounds;
+        defaults.floatEdge = floatEdge;
+        Object.assign(settings, defaults);
         searchQuery.value = "";
       };
 
@@ -3962,7 +4200,8 @@ export function activate(ctx) {
               {
                 type: "button",
                 class: "ers-reset-btn",
-                title: "恢复全部默认设置（288px、旋转开启、不折叠、60% 分界、显示歌词与封面、单击跳转、停靠）",
+                title:
+                  "恢复外观与播放默认设置（288px、旋转开启、不折叠、60% 分界、显示歌词与封面、单击跳转；保留独立窗口状态与位置）",
                 onClick: resetDefaults,
               },
               "恢复默认设置",
@@ -3978,7 +4217,7 @@ export function activate(ctx) {
     },
   });
 
-  ctx.ui.settings.define({
+  const settingsRegistration = ctx.ui.settings.define({
     id: "echo-right-sidebar",
     title: "右侧播放栏",
     description: "调整侧栏宽度、显示元素、歌词交互、分界线与独立窗口",
@@ -3989,7 +4228,8 @@ export function activate(ctx) {
   /* 挂载到主布局右侧                                                    */
   /* ------------------------------------------------------------------ */
 
-  ctx.dom.observe(".main-layout", (layout) => {
+  let disposeLayoutCleanup = null;
+  const stopObserve = ctx.dom.observe(".main-layout", (layout) => {
     const applyWidth = () => {
       const width = settings.detached ? 0 : settings.collapsed ? COLLAPSED_WIDTH : settings.width;
       layout.style.setProperty("--echo-right-sidebar-width", `${width}px`);
@@ -4001,7 +4241,7 @@ export function activate(ctx) {
       position: "append",
     });
 
-    return () => {
+    const cleanup = () => {
       stopWidthWatch?.();
       try {
         if (typeof disposeMount === "function") disposeMount();
@@ -4010,28 +4250,49 @@ export function activate(ctx) {
       }
       layout.style.removeProperty("--echo-right-sidebar-width");
     };
+    disposeLayoutCleanup = cleanup;
+    return () => {
+      if (disposeLayoutCleanup === cleanup) disposeLayoutCleanup = null;
+      cleanup();
+    };
   });
 
   /* ------------------------------------------------------------------ */
   /* 清理                                                                */
   /* ------------------------------------------------------------------ */
 
+  const safeDispose = (fn) => {
+    try {
+      if (typeof fn === "function") fn();
+      else if (fn && typeof fn.dispose === "function") fn.dispose();
+      else if (fn && typeof fn.unregister === "function") fn.unregister();
+    } catch {
+      /* ignore */
+    }
+  };
+
   ctx.dispose(() => {
     disposed = true;
     if (saveTimer) clearTimeout(saveTimer);
     clearInterval(windowWatchTimer);
-    clearInterval(mailboxTimer);
+    stopMailboxTimer();
     window.removeEventListener("beforeunload", onBeforeUnload);
-    try {
-      if (typeof stopPlayerWatch === "function") stopPlayerWatch();
-    } catch {
-      /* ignore */
+    safeDispose(stopDetachedWatch);
+    safeDispose(stopTopWatch);
+    safeDispose(stopSettingsWatch);
+    safeDispose(stopPlayerWatch);
+    safeDispose(stopQueueBridgeWatch);
+    safeDispose(stopObserve);
+    if (disposeLayoutCleanup) {
+      const cleanup = disposeLayoutCleanup;
+      disposeLayoutCleanup = null;
+      try {
+        cleanup();
+      } catch {
+        /* ignore */
+      }
     }
-    try {
-      if (typeof stopQueueBridgeWatch === "function") stopQueueBridgeWatch();
-    } catch {
-      /* ignore */
-    }
+    safeDispose(settingsRegistration);
     try {
       ui.dispose();
     } catch {

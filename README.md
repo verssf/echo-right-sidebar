@@ -14,6 +14,8 @@ v2.3.2 进一步把三行小歌词做成和封面一样的单一入口：**去�
 
 v2.3.3 清掉残留的整块悬停底色：**鼠标停在三行小歌词上时，整块区域也不再变亮**；整条点击仍只展开 / 收起歌词面板，不跳句，当前播放句的主题色高亮和键盘焦点轮廓保留。
 
+v2.4.0 是一次稳定性与无障碍优化：独立窗口未打开时主窗口不再轮询并写桥快照；队列歌曲增删、标题 / 封面 / 专辑 / 时长变化能同步到独立窗口；统一兼容多种歌曲 ID 字段；补齐右键菜单与歌曲详情弹窗的键盘操作和焦点管理；封面 https 加载失败时回退原始地址；“恢复默认设置”不再关闭独立窗口。
+
 ## 功能
 
 - **正在播放**：圆形封面（播放时缓慢旋转，暂停时停住角度）、歌名、歌手、进度条、上一首 / 播放暂停 / 下一首。
@@ -49,6 +51,15 @@ v2.3.3 清掉残留的整块悬停底色：**鼠标停在三行小歌词上时�
 - **主题扩展**：默认跟随 EchoMusic 的深浅色与主题色（不改变默认观感）；额外提供“珊瑚 / 天蓝 / 薄荷 / 紫罗兰”强调色预设与自定义强调色；新增“背景透明度”滑块（40%–100%），会降低侧栏底色与封面模糊氛围层的透明度。独立窗口会同步这些外观设置。
 - **设置面板**：分为 **布局 / 显示 / 歌词 / 窗口** 四组，可点击分组标题折叠 / 展开；顶部提供搜索框，可按“翻译”“窗口”“音量”等关键词即时过滤设置项，搜索时相关分组自动展开；保留底部“恢复默认设置”。
 - **不改动原播放栏**：插件作为 `.main-layout` 的右侧弹性列挂载，原主内容区与底部播放栏只是随布局自然收窄；不替换、不隐藏、不改写原播放栏的 DOM 与样式。
+
+## v2.4.0 更新记录
+
+1. **性能**：主窗口仅在独立窗口存在时才轮询消息邮箱、写桥快照与队列快照；独立窗口按页面可见性（Page Visibility API）在页面报告隐藏时暂停快照 / 位置 / 状态轮询、恢复可见时立即补一次，暂停且无乐观操作时停止进度定时器。
+2. **队列同步修复**：主窗口深度监听播放队列变化；窗口队列快照签名覆盖标题、歌手、封面、专辑、时长，避免只换元数据不刷新。
+3. **歌曲 ID 兼容**：统一用 `songIdOf` 读取 `id / songId / mixSongId / fileId / hash / sourceId`，修复切歌、移出队列、下一首播放和窗口快照中只认 `id` 的问题。
+4. **销毁清理**：保存并释放所有 watcher、设置面板注册、DOM 观察与挂载清理句柄，禁用 / 启用插件不再残留监听。
+5. **无障碍**：队列容器改为 `group`，歌曲行恢复按钮语义；右键菜单支持 `ContextMenu` 键 / `Shift+F10` 打开、方向键 / `Home` / `End` 导航、`Esc` 关闭并回到原行；歌曲详情弹窗自动聚焦关闭按钮、`Tab` 焦点圈定、关闭后回到原歌曲行；音量弹层 `role="dialog"` 与按钮 `aria-haspopup="dialog"` 一致。
+6. **体验修复**：背景透明度范围统一为 40%–100%；“恢复默认设置”保留独立窗口状态、位置与贴边；封面 `http://` 被升级为 `https://` 后加载失败时自动回退原始地址。
 
 ## v2.3.3 更新记录
 
@@ -87,7 +98,7 @@ v2.3.3 清掉残留的整块悬停底色：**鼠标停在三行小歌词上时�
 
 ### 方式一：从 GitHub Release 下载压缩包（推荐）
 
-1. 打开 [最新 Release](https://github.com/verssf/echo-right-sidebar/releases/latest)，下载 `echo-right-sidebar-2.3.3.zip`；
+1. 打开 [最新 Release](https://github.com/verssf/echo-right-sidebar/releases/latest)，下载 `echo-right-sidebar-2.4.0.zip`；
 2. 打开 EchoMusic「设置 → 插件 → 管理面板」，选择从本地安装 / 导入插件，选中该压缩包；
 3. 安装完成后启用「右侧播放栏」，右侧栏会立即出现；若没有出现，重启一次 EchoMusic 即可。
 4. 若已安装旧版，可直接覆盖安装；插件的 `prefs` 会自动补齐新字段，原有设置（栏宽、分界、主题、独立窗口位置等）保留。
@@ -146,7 +157,7 @@ https://github.com/verssf/echo-right-sidebar
 | 窗口 | 窗口阴影 | 关闭后去掉外阴影 | 开启 |
 | 窗口 | 迷你模式 | 只显示封面、歌名、进度与播放控制 | 关闭 |
 
-底部「恢复默认设置」一键恢复：288px、旋转开启、不折叠、60% 分界、显示歌词与封面、单击跳转、停靠、默认主题、歌词默认外观、窗口默认外观等。
+底部「恢复默认设置」一键恢复外观与播放默认值（288px、旋转开启、不折叠、60% 分界、显示歌词与封面、单击跳转、默认主题、歌词与窗口默认外观）；独立窗口的分离状态、位置与贴边会保留，不会被直接关闭。
 
 所有设置通过 `ctx.storage` 的 `prefs` 键持久化，修改立即生效，无需重启；旧版 `prefs` 会自动补齐新字段，不会丢失已有设置。
 
@@ -156,7 +167,7 @@ https://github.com/verssf/echo-right-sidebar
 - 点击**圆形封面**：下方区域在 播放列表 ↔ 歌词面板 之间切换（不再打开全屏歌词页）。
 - 点击**三行小歌词任意位置**（歌词行、空白处、翻译）与点击封面效果相同：只切换下方区域到歌词面板，不跳转。三行小歌词没有单独的展开小按钮，滚轮也不再滚动它（浏览全部歌词请使用完整歌词面板）。
 - **完整歌词面板**：点头部“播放列表”或点封面返回队列；面板正文可滚动；面板里点歌词行按设置（单击 / 双击）跳转；鼠标悬停显示该句时间。
-- **队列右键**：右键任意歌曲行 → 下一首播放 / 从队列移除 / 查看歌曲详情 / 复制“歌名 - 歌手”；点击外部或 `Esc` 关闭菜单和详情对话框。
+- **队列右键与键盘**：右键任意歌曲行，或聚焦队列行后按 `ContextMenu` / `Shift+F10`，可打开“下一首播放 / 从队列移除 / 查看歌曲详情 / 复制“歌名 - 歌手””；菜单内 `↑` / `↓` / `Home` / `End` 移动，`Esc` 关闭并回到原歌曲行，`Tab` 关闭菜单；点击外部或 `Esc` 关闭菜单和详情对话框。详情弹窗打开后自动聚焦“关闭”，`Tab` 在弹窗内循环，关闭后焦点回到原歌曲行。
 - **切换播放列表**：点队列标题旁的切换按钮 → 当前队列固定在顶部，下面“最近播放”列出其它队列；选择后加载并切换；主侧栏和独立窗口都可用。
 - **分界线**：上下拖动调整信息区高度；聚焦后 `↑` / `↓` 调 2%（Shift 5%），`Home` / `End` 到 33% / 67%。
 - **音量**：点击音量按钮打开竖直滑杆；拖动或方向键调节；滚轮 ±5%（Shift ±2%）；小喇叭静音 / 恢复；`Esc` 或点击外部关闭。
@@ -171,7 +182,7 @@ https://github.com/verssf/echo-right-sidebar
 
 ```
 echo-right-sidebar/
-├── manifest.json   插件清单（id: echo-right-sidebar，version: 2.3.3；含 contributes.windows）
+├── manifest.json   插件清单（id: echo-right-sidebar，version: 2.4.0；含 contributes.windows）
 ├── index.js        主窗口入口（由 src 内联构建，勿直接改）
 ├── window.js       独立窗口入口（由 src 内联构建，勿直接改）
 ├── style.css       侧栏、歌词、分界线、队列、音量、独立窗口外壳与设置面板样式
@@ -201,14 +212,14 @@ echo-right-sidebar/
 - **独立窗口**：manifest `contributes.windows` 声明 `right-sidebar-window`（`main: window.js`, `style: style.css`, min 260×480, max 600×1600, transparent, resizable, movable）；主窗口 `ctx.windows.show("right-sidebar-window", {x,y,width,height,alwaysOnTop,...})` / `hide` / `close` / `getBounds`。窗口里的 `ctx.window.drag.bind(el)` 负责拖动，`ctx.window.resize.bind(el,"se")` 负责缩放，`ctx.window.getBounds/move` 用于吸附后的定位。
 - 独立窗口数据：`window.electron.miniPlayer.getSnapshot()` 提供 playback（标题、歌手、专辑、封面、时长、clock、音量、喜欢）、lyric（lines/currentIndex）、queue（tracks）与 appearance（isDark/accentColor/colors）；`window.electron.nowPlaying.invokeCommand` 执行播放 / 暂停 / 上一首 / 下一首 / seek / setVolume / toggleFavorite；切歌、播放模式、队列下一首 / 移除 / 切换通过窗口消息转给主窗口真实 `ctx.player` / `ctx.playlist` 执行。
 - 窗口与主窗口之间：实测同一插件的两个窗口属于不同 storage partition，`BroadcastChannel` 不互通；改用插件自己的 `ctx.storage`：
-  - 主窗口写 `windowBridge` 快照（seq、prefs、playMode、队列摘要 queueList、专辑 / 时长元数据 queueMeta）；
-  - 主窗口另写 `windowQueueSnapshot`（当前活动队列的 id、title、currentTrackId 与 songs 的轻量字段），只有队列变化才更新，避免每次设置变更都写大对象；
-  - 独立窗口写 `windowMailbox` 消息队列，双方轮询（约 280–450ms）。`prefs` 始终是主窗口唯一写入源，窗口自己的设置变更以消息队列合并回 `prefs`。
+  - 主窗口写 `windowBridge` 快照（seq、prefs、playMode、队列摘要 queueList、专辑 / 时长元数据 queueMeta），仅在分离状态写入；分离时主窗口才启动消息邮箱轮询；
+  - 主窗口另写 `windowQueueSnapshot`（当前活动队列的 id、title、currentTrackId 与 songs 的轻量字段），只有队列或元数据签名变化才更新；队列监听为深度监听，原地增删歌曲也会触发；
+  - 独立窗口写 `windowMailbox` 消息队列，双方轮询（约 280–450ms）。独立窗口在页面报告隐藏时（Page Visibility API）暂停快照 / 位置 / 状态轮询，恢复可见时立即补一次（是否上报取决于宿主）；窗口对队列做轻量哈希签名，不再每轮 `JSON.stringify` 整份队列；暂停且无待超时的乐观值时停止进度 tick。`prefs` 始终是主窗口唯一写入源，窗口自己的设置变更以消息队列合并回 `prefs`。
 - 持久化：`ctx.storage` 键 `prefs`，值为 `{ width, rotateCover, collapsed, splitRatio, queueCover, lyricsVisible, lyricJumpMode, lyricsTranslation, lyricsRomanization, lyricsFontSize, lyricsLineHeight, lyricsPanelOpacity, lyricsPanelBlur, coverBackdropBlur, panelView, themeAccent, themeAccentColor, themeBackgroundOpacity, detached, floatBounds, floatEdge, floatAlwaysOnTop, floatOpacity, floatRadius, floatShadow, floatMini }`。旧数据缺字段时自动默认。
 - 主题扩展：默认 `themeAccent: "host"` 时仍使用宿主 CSS 变量；选中预设 / 自定义时，在 `.ers-root` 上内联覆盖 `--ers-accent` / `--ers-accent-text` / `--ers-on-accent`；独立窗口由 `appearance` 快照提供基础主题，再叠加 prefs 中的强调色与窗口外观。
-- 兼容：EchoMusic >= 2.3.0（`manifest.json` 的 `requires.echoMusicVersion`）；独立窗口功能需要宿主提供 `contributes.windows` / `ctx.windows`（本机 EchoMusic 2.3.4-beta.4 验证）。
-- 无障碍：队列行原生 `button`，进度条 `role="slider"` 并支持键盘，分界线 `role="separator"`，歌词行 `role="button"`，按钮带 `aria-label` / `aria-pressed` / `aria-expanded`，开关 `role="switch"`；支持 `prefers-reduced-motion`。
-- 验证：v2.3.0 已在 Windows + EchoMusic 2.3.4-beta.4 实机验证：主题切换、歌词翻译、面板切换与持久化、字号 / 行高 / 面板透明度 / 毛玻璃 / 背景封面模糊、设置搜索与分组折叠、就地悬停详情、右键菜单（下一首 / 移除 / 详情 / 复制）、播放列表切换、折叠窄条控制与动画、独立窗口置顶 / 透明度 / 圆角 / 阴影 / 迷你模式 / 吸附提示、窗口内队列切换与右键操作。v2.3.1 另行验证：三行小歌词任意位置单击只展开歌词面板且不改变播放位置、完整歌词面板内单击跳句仍正常。v2.3.2 另行验证：三行小歌词悬停无逐句高亮与时间提示、点击仍只展开面板且不改变播放进度；完整歌词面板悬停高亮与单击跳句仍正常。v2.3.3 另行验证：三行小歌词整块悬停背景无色、无时间气泡，整条点击不跳句；键盘焦点轮廓、面板内悬停高亮与单击跳句仍正常。多显示器仅验证了按 `window.screen.avail*` 读取当前屏幕的逻辑路径，本机只有一块显示器。
+- 兼容：EchoMusic >= 2.3.0（`manifest.json` 的 `requires.echoMusicVersion`）；独立窗口功能需要宿主提供 `contributes.windows` / `ctx.windows`（本机 EchoMusic 2.3.4-beta.5 验证）。
+- 无障碍：队列行原生 `button`（队列容器 `role="group"`），进度条 `role="slider"` 并支持键盘，分界线 `role="separator"`，歌词行 `role="button"`，按钮带 `aria-label` / `aria-pressed` / `aria-expanded`，开关 `role="switch"`；右键菜单支持键盘打开 / 方向键导航 / `Esc` 焦点恢复；歌曲详情弹窗 `aria-modal` + 初始聚焦 + `Tab` 圈定 + 关闭后焦点归位；音量按钮与弹层均为 `dialog` 语义；支持 `prefers-reduced-motion`。
+- 验证：v2.3.0 已在 Windows + EchoMusic 2.3.4-beta.4 实机验证：主题切换、歌词翻译、面板切换与持久化、字号 / 行高 / 面板透明度 / 毛玻璃 / 背景封面模糊、设置搜索与分组折叠、就地悬停详情、右键菜单（下一首 / 移除 / 详情 / 复制）、播放列表切换、折叠窄条控制与动画、独立窗口置顶 / 透明度 / 圆角 / 阴影 / 迷你模式 / 吸附提示、窗口内队列切换与右键操作。v2.3.1 另行验证：三行小歌词任意位置单击只展开歌词面板且不改变播放位置、完整歌词面板内单击跳句仍正常。v2.3.2 另行验证：三行小歌词悬停无逐句高亮与时间提示、点击仍只展开面板且不改变播放进度；完整歌词面板悬停高亮与单击跳句仍正常。v2.3.3 另行验证：三行小歌词整块悬停背景无色、无时间气泡，整条点击不跳句；键盘焦点轮廓、面板内悬停高亮与单击跳句仍正常。v2.4.0 在 Windows + EchoMusic 2.3.4-beta.5 实机验证：宿主识别版本 2.4.0；队列容器 `group` 与行按钮语义、右键菜单 `ContextMenu` / `Shift+F10` 打开与方向键 / `Home` / `End` / `Esc` 焦点恢复、歌曲详情弹窗初始聚焦 / `Tab` 圈定 / 关闭后焦点回到原行、音量弹层 `role="dialog"` 均正常；分离窗口、悬停详情（专辑 / 时长）与“停靠”恢复主侧栏正常；停靠状态不写窗口桥 / 队列快照，分离后才开始同步。另实测本机宿主隐藏独立窗口后页面 `visibilityState` 仍为 `visible`，因此页面隐藏降频仅在宿主上报隐藏时生效，不影响正常轮询。多显示器仅验证了按 `window.screen.avail*` 读取当前屏幕的逻辑路径，本机只有一块显示器。
 
 ## 常见问题
 

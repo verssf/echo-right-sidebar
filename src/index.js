@@ -31,7 +31,10 @@ import {
   songDuration,
   songTitle,
   songArtist,
+  songIdOf,
+  rowMatchesId,
   getCoverUrl,
+  getCoverFallbackUrl,
 } from "./sidebar-ui.js";
 
 export function activate(ctx) {
@@ -72,6 +75,19 @@ export function activate(ctx) {
     }, 180);
   }
 
+  function startMailboxTimer() {
+    if (mailboxTimer || disposed) return;
+    mailboxTimer = setInterval(() => {
+      void drainWindowMailbox();
+    }, 280);
+  }
+
+  function stopMailboxTimer() {
+    if (!mailboxTimer) return;
+    clearInterval(mailboxTimer);
+    mailboxTimer = 0;
+  }
+
   async function loadSettings() {
     try {
       // 每次插件激活都清空上一轮遗留的窗口消息，避免旧消息被重复处理
@@ -81,11 +97,11 @@ export function activate(ctx) {
     } catch (error) {
       console.warn("[echo-right-sidebar] 读取设置失败", error);
     }
-    writeBridge();
-    if (!mailboxTimer) {
-      mailboxTimer = setInterval(() => {
-        void drainWindowMailbox();
-      }, 280);
+    if (disposed) return;
+    // 只有独立窗口存在时才需要轮询消息邮箱与写桥快照；停靠状态保持零轮询。
+    if (settings.detached) {
+      startMailboxTimer();
+      writeBridge();
     }
   }
 
@@ -145,7 +161,7 @@ export function activate(ctx) {
       const meta = {};
       for (const queue of list) {
         for (const song of queue.songs ?? []) {
-          const id = String(song?.id ?? "");
+          const id = songIdOf(song);
           if (!id) continue;
           meta[id] = { album: songAlbum(song), duration: songDuration(song) };
         }
@@ -163,7 +179,35 @@ export function activate(ctx) {
       const q = ctx.playlist.activeQueue?.value;
       if (!q) return;
       const songs = Array.isArray(q.songs) ? q.songs : [];
-      const sig = [q.id, q.title, q.currentTrackId, songs.map((song) => song?.id).join(",")].join("|");
+      const rows = songs.map((song) => ({
+        id: songIdOf(song),
+        songId: songIdOf(song),
+        title: songTitle(song),
+        artist: songArtist(song),
+        coverUrl: getCoverUrl(song),
+        coverFallbackUrl: getCoverFallbackUrl(song),
+        album: songAlbum(song),
+        duration: songDuration(song),
+      }));
+      // 签名覆盖标题、封面、专辑、时长，避免只换元数据时独立窗口不刷新。
+      const sig = [
+        q.id,
+        q.title,
+        q.currentTrackId,
+        rows
+          .map((row) =>
+            [
+              row.id,
+              row.title,
+              row.artist,
+              row.coverUrl,
+              row.coverFallbackUrl,
+              row.album,
+              row.duration,
+            ].join("\u0001"),
+          )
+          .join("\u0002"),
+      ].join("\u0003");
       if (sig === lastWindowQueueSig) return;
       lastWindowQueueSig = sig;
       const result = ctx.storage.set(WINDOW_QUEUE_KEY, {
@@ -171,15 +215,7 @@ export function activate(ctx) {
         id: String(q.id ?? ""),
         title: String(q.title ?? ""),
         currentTrackId: String(q.currentTrackId ?? ""),
-        songs: songs.map((song) => ({
-          id: String(song?.id ?? ""),
-          songId: String(song?.id ?? ""),
-          title: songTitle(song),
-          artist: songArtist(song),
-          coverUrl: getCoverUrl(song),
-          album: songAlbum(song),
-          duration: songDuration(song),
-        })),
+        songs: rows,
       });
       if (result && typeof result.catch === "function") result.catch(() => {});
     } catch {
@@ -188,7 +224,7 @@ export function activate(ctx) {
   }
 
   function writeBridge() {
-    if (disposed) return;
+    if (disposed || !settings.detached) return;
     bridgeSeq += 1;
     refreshBridgeQueue();
     writeWindowQueueSnapshot();
@@ -276,7 +312,7 @@ export function activate(ctx) {
         } catch {
           songs = [];
         }
-        const song = songs.find((item) => String(item?.id) === String(data.songId));
+        const song = songs.find((item) => rowMatchesId(item, String(data.songId)));
         if (song) {
           const result = ctx.playlist.playNext?.(song);
           if (result && typeof result.catch === "function") {
@@ -314,7 +350,7 @@ export function activate(ctx) {
   }
 
   async function drainWindowMailbox() {
-    if (disposed || mailboxBusy) return;
+    if (disposed || mailboxBusy || !settings.detached) return;
     mailboxBusy = true;
     try {
       const mailbox = await ctx.storage.get(WINDOW_MAILBOX_KEY);
@@ -438,14 +474,20 @@ export function activate(ctx) {
     }
   }
 
-  watch(
+  const stopDetachedWatch = watch(
     () => settings.detached,
-    () => {
+    (value) => {
+      if (value) {
+        startMailboxTimer();
+        writeBridge();
+      } else {
+        stopMailboxTimer();
+      }
       void syncDetachedWindow();
     },
   );
 
-  watch(
+  const stopTopWatch = watch(
     () => settings.floatAlwaysOnTop,
     (value) => {
       if (!settings.detached || !ctx.windows || typeof ctx.windows.show !== "function") return;
@@ -481,7 +523,7 @@ export function activate(ctx) {
   /* 全部设置统一保存 + 同步给独立窗口                                     */
   /* ------------------------------------------------------------------ */
 
-  watch(
+  const stopSettingsWatch = watch(
     settings,
     () => {
       scheduleSave();
@@ -497,6 +539,7 @@ export function activate(ctx) {
   const stopQueueBridgeWatch = watch(
     () => [ctx.playlist?.activeQueue?.value, ctx.playlist?.queues?.value],
     () => writeBridge(),
+    { deep: true },
   );
 
   /* ------------------------------------------------------------------ */
@@ -547,7 +590,15 @@ export function activate(ctx) {
         settings[key] = clamp(Math.round(number * 100) / 100, min, max);
       };
       const resetDefaults = () => {
-        Object.assign(settings, normalizePrefs(null));
+        // 保留独立窗口的分离状态、位置和贴边，避免“恢复默认设置”把窗口直接关掉。
+        const detached = settings.detached;
+        const floatBounds = settings.floatBounds ? { ...settings.floatBounds } : null;
+        const floatEdge = settings.floatEdge;
+        const defaults = normalizePrefs(null);
+        defaults.detached = detached;
+        defaults.floatBounds = floatBounds;
+        defaults.floatEdge = floatEdge;
+        Object.assign(settings, defaults);
         searchQuery.value = "";
       };
 
@@ -992,7 +1043,8 @@ export function activate(ctx) {
               {
                 type: "button",
                 class: "ers-reset-btn",
-                title: "恢复全部默认设置（288px、旋转开启、不折叠、60% 分界、显示歌词与封面、单击跳转、停靠）",
+                title:
+                  "恢复外观与播放默认设置（288px、旋转开启、不折叠、60% 分界、显示歌词与封面、单击跳转；保留独立窗口状态与位置）",
                 onClick: resetDefaults,
               },
               "恢复默认设置",
@@ -1008,7 +1060,7 @@ export function activate(ctx) {
     },
   });
 
-  ctx.ui.settings.define({
+  const settingsRegistration = ctx.ui.settings.define({
     id: "echo-right-sidebar",
     title: "右侧播放栏",
     description: "调整侧栏宽度、显示元素、歌词交互、分界线与独立窗口",
@@ -1019,7 +1071,8 @@ export function activate(ctx) {
   /* 挂载到主布局右侧                                                    */
   /* ------------------------------------------------------------------ */
 
-  ctx.dom.observe(".main-layout", (layout) => {
+  let disposeLayoutCleanup = null;
+  const stopObserve = ctx.dom.observe(".main-layout", (layout) => {
     const applyWidth = () => {
       const width = settings.detached ? 0 : settings.collapsed ? COLLAPSED_WIDTH : settings.width;
       layout.style.setProperty("--echo-right-sidebar-width", `${width}px`);
@@ -1031,7 +1084,7 @@ export function activate(ctx) {
       position: "append",
     });
 
-    return () => {
+    const cleanup = () => {
       stopWidthWatch?.();
       try {
         if (typeof disposeMount === "function") disposeMount();
@@ -1040,28 +1093,49 @@ export function activate(ctx) {
       }
       layout.style.removeProperty("--echo-right-sidebar-width");
     };
+    disposeLayoutCleanup = cleanup;
+    return () => {
+      if (disposeLayoutCleanup === cleanup) disposeLayoutCleanup = null;
+      cleanup();
+    };
   });
 
   /* ------------------------------------------------------------------ */
   /* 清理                                                                */
   /* ------------------------------------------------------------------ */
 
+  const safeDispose = (fn) => {
+    try {
+      if (typeof fn === "function") fn();
+      else if (fn && typeof fn.dispose === "function") fn.dispose();
+      else if (fn && typeof fn.unregister === "function") fn.unregister();
+    } catch {
+      /* ignore */
+    }
+  };
+
   ctx.dispose(() => {
     disposed = true;
     if (saveTimer) clearTimeout(saveTimer);
     clearInterval(windowWatchTimer);
-    clearInterval(mailboxTimer);
+    stopMailboxTimer();
     window.removeEventListener("beforeunload", onBeforeUnload);
-    try {
-      if (typeof stopPlayerWatch === "function") stopPlayerWatch();
-    } catch {
-      /* ignore */
+    safeDispose(stopDetachedWatch);
+    safeDispose(stopTopWatch);
+    safeDispose(stopSettingsWatch);
+    safeDispose(stopPlayerWatch);
+    safeDispose(stopQueueBridgeWatch);
+    safeDispose(stopObserve);
+    if (disposeLayoutCleanup) {
+      const cleanup = disposeLayoutCleanup;
+      disposeLayoutCleanup = null;
+      try {
+        cleanup();
+      } catch {
+        /* ignore */
+      }
     }
-    try {
-      if (typeof stopQueueBridgeWatch === "function") stopQueueBridgeWatch();
-    } catch {
-      /* ignore */
-    }
+    safeDispose(settingsRegistration);
     try {
       ui.dispose();
     } catch {

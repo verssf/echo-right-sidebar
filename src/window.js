@@ -14,6 +14,7 @@ import {
   WINDOW_QUEUE_KEY,
   normalizePrefs,
   clamp,
+  songIdOf,
   createSidebarUI,
 } from "./sidebar-ui.js";
 
@@ -96,6 +97,41 @@ export async function activateWindow(ctx) {
     );
   };
 
+  const isDocumentVisible = () => {
+    try {
+      return typeof document === "undefined" || document.visibilityState !== "hidden";
+    } catch {
+      return true;
+    }
+  };
+
+  // 轻量字符串哈希，替代每 450ms 对整份队列做 JSON.stringify。
+  const queueSignature = (queue) => {
+    if (!queue) return "";
+    let hash = 2166136261;
+    const feed = (value) => {
+      const text = value === null || value === undefined ? "" : String(value);
+      for (let i = 0; i < text.length; i += 1) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      hash ^= 31;
+      hash = Math.imul(hash, 16777619);
+    };
+    feed(queue.queueId);
+    feed(queue.title);
+    feed(queue.currentTrackId);
+    const tracks = Array.isArray(queue.tracks) ? queue.tracks : [];
+    feed(tracks.length);
+    for (const track of tracks) {
+      feed(track?.trackId);
+      feed(track?.title);
+      feed(track?.artist);
+      feed(track?.coverUrl);
+    }
+    return `${tracks.length}:${hash >>> 0}`;
+  };
+
   const applySnapshot = (snap) => {
     if (!snap || typeof snap !== "object") return;
     if (snap.playback) {
@@ -137,7 +173,7 @@ export async function activateWindow(ctx) {
       }
     }
     if (snap.queue) {
-      const queueJson = JSON.stringify(snap.queue);
+      const queueJson = queueSignature(snap.queue);
       if (queueJson !== lastQueueJson) {
         lastQueueJson = queueJson;
         state.queue = snap.queue;
@@ -380,7 +416,7 @@ export async function activateWindow(ctx) {
       queues: queueListState,
       getQueueSongs: () => queueState.value.songs,
       playNext: (song) => {
-        const songId = String(song?.id ?? song?.songId ?? "");
+        const songId = songIdOf(song);
         if (!songId) return undefined;
         postToMain({
           type: "command",
@@ -527,7 +563,7 @@ export async function activateWindow(ctx) {
     bridgeBusy = false;
   }
 
-  watch(
+  const stopSettingsWatch = watch(
     settings,
     () => {
       const current = JSON.stringify(settings);
@@ -749,13 +785,34 @@ export async function activateWindow(ctx) {
   }
 
   tickTimer = setInterval(() => {
-    nowTick.value = Date.now();
+    const now = Date.now();
+    if (!isDocumentVisible()) return;
+    // 乐观值到期后及时清掉，避免暂停时定时器还在空转。
+    if (volumeOverride.value !== null && now >= volumeOverrideUntil) volumeOverride.value = null;
+    if (favoriteOverride.value !== null && now >= favoriteOverrideUntil) favoriteOverride.value = null;
+    const optimistic = volumeOverride.value !== null || favoriteOverride.value !== null;
+    const pb = state.playback;
+    const advancing = Boolean(pb && (pb.isPlaying || pb.clock?.isAdvancing));
+    if (!advancing && !optimistic) return;
+    nowTick.value = now;
   }, 250);
   pollTimer = setInterval(() => {
+    if (!isDocumentVisible()) return;
     void refreshSnapshot();
     void pollBounds();
     void pollBridge();
   }, 450);
+  const onVisibilityChange = () => {
+    if (stopped || !isDocumentVisible()) return;
+    void refreshSnapshot();
+    void pollBounds();
+    void pollBridge();
+  };
+  try {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  } catch {
+    /* ignore */
+  }
   void pollBridge();
 
   /* ------------------------------------------------------------------ */
@@ -893,6 +950,16 @@ export async function activateWindow(ctx) {
     clearTimeout(settleTimer);
     clearTimeout(edgeTimer);
     clearTimeout(snapHintTimer);
+    try {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    } catch {
+      /* ignore */
+    }
+    try {
+      stopSettingsWatch?.();
+    } catch {
+      /* ignore */
+    }
     try {
       ui.dispose();
     } catch {
