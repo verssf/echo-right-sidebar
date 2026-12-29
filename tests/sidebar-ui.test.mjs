@@ -21,6 +21,8 @@ import {
   estimateLyricRowHeight,
   computeLyricVirtualWindow,
   lyricLinesSignature,
+  isQueueRowFullyVisible,
+  shouldFollowActiveChange,
 } from "../src/sidebar-ui.js";
 
 test("normalizePrefs：空值返回一份独立默认值", () => {
@@ -31,24 +33,23 @@ test("normalizePrefs：空值返回一份独立默认值", () => {
   assert.notEqual(first.lyricOffsets, DEFAULT_SETTINGS.lyricOffsets);
 });
 
-test("默认值：音乐信息区高度 50%、歌词面板不透明度 0%，且不覆盖已保存设置", () => {
-  assert.equal(DEFAULT_SETTINGS.splitRatio, 0.5);
+test("默认值：歌词面板不透明度 0%，已移除 splitRatio 设置且不覆盖其他已保存设置", () => {
+  assert.equal("splitRatio" in DEFAULT_SETTINGS, false);
   assert.equal(DEFAULT_SETTINGS.lyricsPanelOpacity, 0);
   const defaults = normalizePrefs(null);
-  assert.equal(defaults.splitRatio, 0.5);
+  assert.equal("splitRatio" in defaults, false);
   assert.equal(defaults.lyricsPanelOpacity, 0);
   const saved = normalizePrefs({ splitRatio: 0.62, lyricsPanelOpacity: 42 });
-  assert.equal(saved.splitRatio, 0.62);
+  assert.equal("splitRatio" in saved, false);
   assert.equal(saved.lyricsPanelOpacity, 42);
   const oldSaved = normalizePrefs({ splitRatio: 0.6, lyricsPanelOpacity: 100 });
-  assert.equal(oldSaved.splitRatio, 0.6);
+  assert.equal("splitRatio" in oldSaved, false);
   assert.equal(oldSaved.lyricsPanelOpacity, 100);
 });
 
 test("normalizePrefs：数值范围钳制与非法枚举回退", () => {
   const prefs = normalizePrefs({
     width: 100,
-    splitRatio: 9,
     lyricsFontSize: 99,
     lyricsLineHeight: 9,
     lyricsPanelOpacity: 200,
@@ -66,7 +67,7 @@ test("normalizePrefs：数值范围钳制与非法枚举回退", () => {
     lyricOffsets: { a: 0.26, b: -9, c: 0, d: "x", e: -0.04 },
   });
   assert.equal(prefs.width, 260);
-  assert.equal(prefs.splitRatio, 2 / 3);
+  assert.equal("splitRatio" in prefs, false);
   assert.equal(prefs.lyricsFontSize, 20);
   assert.equal(prefs.lyricsLineHeight, 2.4);
   assert.equal(prefs.lyricsPanelOpacity, 100);
@@ -306,5 +307,24 @@ test("lyricLinesSignature：忽略播放索引，只对内容变化敏感", () =
   const changed = lines.map((line, index) => (index === 1 ? { ...line, text: "第二句（改）" } : line));
   assert.notEqual(base, lyricLinesSignature(changed));
   assert.notEqual(base, lyricLinesSignature([{ ...lines[0], translated: "changed" }, lines[1]]));
+  assert.notEqual(base, lyricLinesSignature([{ ...lines[0], time: 2 }, lines[1]]));
   assert.match(lyricLinesSignature([]), /^0:/);
+});
+
+test("队列跟随：上一首仍完整可见时才自动跟随切歌", () => {
+  // ROW_HEIGHT = 54；视口 540px 时 0–9 行完整可见
+  assert.equal(isQueueRowFullyVisible(0, 0, 540), true);
+  assert.equal(isQueueRowFullyVisible(9, 0, 540), true);
+  assert.equal(isQueueRowFullyVisible(10, 0, 540), false);
+  assert.equal(isQueueRowFullyVisible(1, 100, 540), false);
+  assert.equal(isQueueRowFullyVisible(2, 100, 540), true);
+  assert.equal(isQueueRowFullyVisible(-1, 0, 540), false);
+  assert.equal(isQueueRowFullyVisible(3, 0, 0), false);
+  assert.equal(isQueueRowFullyVisible(Number.NaN, 0, 540), false);
+
+  assert.equal(shouldFollowActiveChange(-1, 5, 0, 540), true);
+  assert.equal(shouldFollowActiveChange(2, 3, 0, 540), true);
+  assert.equal(shouldFollowActiveChange(20, 21, 0, 540), false);
+  assert.equal(shouldFollowActiveChange(2, -1, 0, 540), false);
+  assert.equal(shouldFollowActiveChange(2, Number.NaN, 0, 540), false);
 });

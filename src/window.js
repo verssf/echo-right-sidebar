@@ -540,22 +540,27 @@ export async function activateWindow(ctx) {
     bridgeBusy = true;
     try {
       const bridge = await ctx.storage.get(BRIDGE_KEY);
-      if (!stopped && bridge && Number(bridge.seq) !== lastBridgeSeq) {
-        lastBridgeSeq = Number(bridge.seq) || 0;
+      const bridgeSeq = Number(bridge?.seq) || 0;
+      const bridgeChanged = Boolean(bridge) && bridgeSeq !== lastBridgeSeq;
+      if (!stopped && bridge && bridgeChanged) {
+        lastBridgeSeq = bridgeSeq;
         if (bridge.prefs) applyRemotePrefs(bridge.prefs);
         if (typeof bridge.playMode === "string" && bridge.playMode) playMode.value = bridge.playMode;
         if (Array.isArray(bridge.queueList)) state.queueList = bridge.queueList;
         if (bridge.queueMeta && typeof bridge.queueMeta === "object") state.queueMeta = bridge.queueMeta;
       }
-      const queueSnap = await ctx.storage.get(WINDOW_QUEUE_KEY);
-      if (
-        !stopped &&
-        queueSnap &&
-        Array.isArray(queueSnap.songs) &&
-        Number(queueSnap.seq) !== lastQueueSnapSeq
-      ) {
-        lastQueueSnapSeq = Number(queueSnap.seq) || 0;
-        state.activeQueueSnapshot = queueSnap;
+      // 主窗口只在 writeBridge() 里写 windowQueueSnapshot，并同步递增桥序号；
+      // 桥序号没变时队列快照也不可能变，不必每轮都多读一次 storage。
+      if (!stopped && (bridgeChanged || !bridge)) {
+        const queueSnap = await ctx.storage.get(WINDOW_QUEUE_KEY);
+        if (
+          queueSnap &&
+          Array.isArray(queueSnap.songs) &&
+          Number(queueSnap.seq) !== lastQueueSnapSeq
+        ) {
+          lastQueueSnapSeq = Number(queueSnap.seq) || 0;
+          state.activeQueueSnapshot = queueSnap;
+        }
       }
     } catch {
       /* ignore */

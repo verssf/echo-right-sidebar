@@ -1973,7 +1973,6 @@
 
 .ers-root {
   display: block;
-  --ers-split-ratio: 0.6;
 }
 
 /* 侧栏分离到独立窗口后，主窗口这份 0 宽的侧栏不可见也不可聚焦 */
@@ -2031,11 +2030,16 @@
     visibility 0s;
 }
 
-/* ---- 正在播放信息区：比例高度 + 紧凑状态 ---- */
+/* ---- 正在播放信息区：播放列表视图占一半高度；歌词视图由 JS 写入内容高度（--ers-now-h） ---- */
 
 .ers-now {
-  height: calc(var(--ers-split-ratio, 0.6) * 100%);
+  height: var(--ers-now-h, 50%);
   overflow: hidden;
+}
+
+/* 首帧尚未测量完成时，歌词视图先按内容自适应，避免从 50% 起跳；过渡在 .ers-layout-ready 后才启用。 */
+.ers-root[data-ers-panel="lyrics"]:not(.ers-layout-ready) .ers-now {
+  height: auto;
 }
 
 .ers-root.is-now-squeezed .ers-now {
@@ -2106,82 +2110,7 @@
   gap: 8px;
 }
 
-/* ---- 可拖拽分界线 ---- */
-
-.ers-splitter {
-  position: relative;
-  z-index: 4;
-  flex: 0 0 14px;
-  height: 14px;
-  margin: 0 var(--ers-pad-x);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: ns-resize;
-  touch-action: none;
-  outline: none;
-  user-select: none;
-}
-
-.ers-splitter::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 1px;
-  margin-top: -0.5px;
-  background: var(--ers-border);
-  transition: background-color 0.16s var(--ers-ease);
-}
-
-.ers-splitter-grip {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  width: 46px;
-  height: 14px;
-  border-radius: 999px;
-  border: 1px solid var(--ers-border);
-  background: var(--ers-bg);
-  transition:
-    border-color 0.16s var(--ers-ease),
-    background-color 0.16s var(--ers-ease);
-}
-
-.ers-splitter-grip i {
-  display: block;
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--ers-text-2);
-  opacity: 0.55;
-  transition:
-    background-color 0.16s var(--ers-ease),
-    opacity 0.16s var(--ers-ease);
-}
-
-.ers-splitter:hover .ers-splitter-grip,
-.ers-splitter.is-dragging .ers-splitter-grip {
-  border-color: color-mix(in srgb, var(--ers-accent) 55%, var(--ers-border));
-  background: color-mix(in srgb, var(--ers-accent) 14%, var(--ers-bg));
-}
-
-.ers-splitter:hover .ers-splitter-grip i,
-.ers-splitter.is-dragging .ers-splitter-grip i {
-  background: var(--ers-accent);
-  opacity: 0.9;
-}
-
-.ers-splitter:focus-visible .ers-splitter-grip {
-  outline: 2px solid var(--ers-accent);
-  outline-offset: 2px;
-}
-
-/* 队列不再需要单独的上边线和上边距，由分界线接替 */
+/* 队列紧接在信息区下方 */
 .ers-queue {
   margin: 0 var(--ers-pad-x) 0;
   padding-top: 4px;
@@ -2747,8 +2676,6 @@
 
   .ers-panel,
   .ers-rail,
-  .ers-splitter-grip,
-  .ers-splitter-grip i,
   .ers-lyric-line,
   .ers-lyric-time,
   .ers-lyrics-toggle,
@@ -3378,7 +3305,6 @@
 
 /* 独立窗口迷你模式：只保留正在播放信息 */
 .ers-root.ers-window-mini .ers-queue,
-.ers-root.ers-window-mini .ers-splitter,
 .ers-root.ers-window-mini .ers-lyrics,
 .ers-root.ers-window-mini .ers-actions {
   display: none;
@@ -3754,4 +3680,203 @@
 .ers-reset-undo:focus-visible {
   outline: 2px solid var(--color-primary, #2f86f6);
   outline-offset: 2px;
+}
+
+/* ==========================================================================
+   v2.5.3：过渡动画（上浮/下浮、面板切换、切歌、图标、浮层入场/退场、设置分组）
+   ========================================================================== */
+
+/* 歌词视图：三行小歌词先平滑收起（保留 DOM，inert / aria-hidden 由模板控制），
+   信息区高度用 --ers-now-h 同步过渡，下方歌词面板随 flex 自动上浮。 */
+.ers-strip-wrap {
+  flex: none;
+  display: grid;
+  grid-template-rows: 1fr;
+  margin-top: 6px;
+  overflow: hidden;
+  opacity: 1;
+}
+
+.ers-root .ers-strip-wrap > .ers-lyrics {
+  margin-top: 0;
+  margin-bottom: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ers-root.is-now-squeezed .ers-strip-wrap {
+  margin-top: 4px;
+}
+
+.ers-strip-wrap.is-collapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ers-root .ers-strip-wrap.is-collapsed {
+  margin-top: 0;
+}
+
+.ers-root.ers-layout-ready .ers-strip-wrap {
+  transition:
+    grid-template-rows 0.34s var(--ers-ease),
+    margin-top 0.34s var(--ers-ease),
+    opacity 0.24s var(--ers-ease);
+}
+
+.ers-root.ers-layout-ready:not(.ers-window-mini) .ers-now {
+  transition: height 0.34s var(--ers-ease);
+}
+
+/* 歌词面板与信息区之间的间距（该面板只在歌词视图出现） */
+.ers-root .ers-lyrics-panel {
+  margin-top: 6px;
+}
+
+/* ---- 关键帧 ---- */
+@keyframes ers-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ers-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes ers-panel-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ers-menu-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes ers-menu-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.96); }
+}
+@keyframes ers-dialog-in {
+  from { opacity: 0; transform: scale(0.96) translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ers-dialog-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: scale(0.96) translateY(4px); }
+}
+@keyframes ers-cover-in {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ers-icon-pop {
+  0% { opacity: 0.55; transform: scale(0.86); }
+  60% { opacity: 1; transform: scale(1.05); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes ers-heart-pop {
+  0% { transform: scale(0.8); }
+  55% { transform: scale(1.2); }
+  100% { transform: scale(1); }
+}
+@keyframes ers-pill-in {
+  from { opacity: 0; transform: translate(-50%, 6px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@keyframes ers-search-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---- 内容切换 / 切歌 ---- */
+.ers-root .ers-queue:not(.ers-lyrics-panel) {
+  animation: ers-fade-in 0.24s var(--ers-ease);
+}
+.ers-root .ers-lyrics-panel {
+  animation: ers-panel-in 0.26s var(--ers-ease);
+}
+.ers-lyrics-panel .ers-lyrics-track {
+  animation: ers-fade-in 0.3s var(--ers-ease);
+}
+.ers-lyrics--strip .ers-lyrics-track {
+  animation: ers-fade-in 0.28s var(--ers-ease);
+}
+.ers-cover-img,
+.ers-cover-fallback {
+  animation: ers-cover-in 0.32s var(--ers-ease);
+}
+
+/* ---- 播放 / 喜欢图标 ---- */
+.ers-play-icon,
+.ers-fav-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ers-play-icon {
+  animation: ers-icon-pop 0.24s var(--ers-ease);
+}
+.ers-fav-icon {
+  animation: ers-heart-pop 0.28s var(--ers-ease);
+}
+
+/* ---- 浮层入场 / 退场 ---- */
+.ers-locate-pill {
+  animation: ers-pill-in 0.22s var(--ers-ease);
+}
+.ers-search {
+  animation: ers-search-in 0.2s var(--ers-ease);
+}
+.ers-lyrics-placeholder,
+.ers-empty {
+  animation: ers-fade-in 0.24s var(--ers-ease);
+}
+
+.ers-ctx-menu,
+.ers-queue-menu {
+  transform-origin: 0 0;
+  animation: ers-menu-in 0.18s var(--ers-ease);
+}
+.ers-ctx-menu.is-closing,
+.ers-queue-menu.is-closing {
+  animation: ers-menu-out 0.16s var(--ers-ease) forwards;
+  pointer-events: none;
+}
+
+.ers-detail-backdrop {
+  animation: ers-fade-in 0.18s var(--ers-ease);
+}
+.ers-detail-dialog {
+  animation: ers-dialog-in 0.22s var(--ers-ease);
+}
+.ers-detail-backdrop.is-closing {
+  animation: ers-fade-out 0.18s var(--ers-ease) forwards;
+  pointer-events: none;
+}
+.ers-detail-backdrop.is-closing .ers-detail-dialog {
+  animation: ers-dialog-out 0.18s var(--ers-ease) forwards;
+}
+
+/* ---- 设置分组折叠（内容保留在 DOM，用 grid 行高过渡） ---- */
+.ers-settings-group-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.24s var(--ers-ease);
+}
+.ers-settings-group-collapse.is-collapsed {
+  grid-template-rows: 0fr;
+}
+.ers-settings-group-collapse > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ---- 增强的 reduced-motion：所有过渡 / 动画瞬时完成 ---- */
+@media (prefers-reduced-motion: reduce) {
+  .ers-root *,
+  .ers-root *::before,
+  .ers-root *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
+  }
 }

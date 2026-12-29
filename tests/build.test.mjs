@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
 
-test("版本号：package.json、manifest.json 与 v2.5.2 一致", () => {
+test("版本号：package.json、manifest.json 与 v2.5.3 一致", () => {
   const pkg = JSON.parse(read("package.json"));
   const manifest = JSON.parse(read("manifest.json"));
-  assert.equal(pkg.version, "2.5.2");
-  assert.equal(manifest.version, "2.5.2");
+  assert.equal(pkg.version, "2.5.3");
+  assert.equal(manifest.version, "2.5.3");
   assert.equal(manifest.id, "echo-right-sidebar");
   assert.equal(manifest.main, "index.js");
   assert.equal(manifest.style, "style.css");

@@ -12,7 +12,6 @@ export const DEFAULT_SETTINGS = Object.freeze({
   width: 288,
   rotateCover: true,
   collapsed: false,
-  splitRatio: 0.5,
   queueCover: true,
   lyricsVisible: true,
   lyricJumpMode: "single",
@@ -163,11 +162,12 @@ export const WIDTH_PRESETS = [
   { label: "宽", value: 360 },
 ];
 
-export const SPLIT_MIN = 1 / 3;
-export const SPLIT_MAX = 2 / 3;
 export const LYRICS_AUTO_HIDE_BELOW = 405;
 export const LYRICS_LINE_HEIGHT = 26;
 export const ROW_HEIGHT = 54;
+// 浮层 / 弹窗退场动画时长（与 style.css 中的动画保持一致）。
+const MENU_EXIT_MS = 180;
+const DIALOG_EXIT_MS = 200;
 export const VIRTUALIZE_AFTER = 240;
 export const VIRTUAL_OVERSCAN = 8;
 
@@ -487,6 +487,25 @@ export function lyricLinesSignature(lines) {
   return `${list.length}:${hash >>> 0}`;
 }
 
+/** 队列某一行在可视区是否完整可见（与“回到正在播放”按钮的显示条件一致）。 */
+export const isQueueRowFullyVisible = (position, scrollTop, viewportHeight) => {
+  if (!Number.isFinite(position) || position < 0) return false;
+  const top = Math.max(0, Number(scrollTop) || 0);
+  const height = Math.max(0, Number(viewportHeight) || 0);
+  const rowTop = position * ROW_HEIGHT;
+  return rowTop >= top - 1 && rowTop + ROW_HEIGHT <= top + height + 1;
+};
+
+/**
+ * 切歌时是否自动跟随队列：上一首仍完整可见（用户正在看当前歌）或此前没有当前歌时才跟随。
+ * 用户手动滚动到队列别处时不打断浏览，由“回到正在播放”按钮负责一键返回。
+ */
+export const shouldFollowActiveChange = (prevPosition, nextPosition, scrollTop, viewportHeight) => {
+  if (!Number.isFinite(nextPosition) || nextPosition < 0) return false;
+  if (!Number.isFinite(prevPosition) || prevPosition < 0) return true;
+  return isQueueRowFullyVisible(prevPosition, scrollTop, viewportHeight);
+};
+
 /** 旧版本 prefs 只有 width / rotateCover / collapsed，这里逐项校验并补齐默认值。 */
 export function normalizePrefs(saved) {
   const out = { ...DEFAULT_SETTINGS, floatBounds: null, lyricOffsets: {} };
@@ -497,9 +516,6 @@ export function normalizePrefs(saved) {
   }
   if (typeof saved.rotateCover === "boolean") out.rotateCover = saved.rotateCover;
   if (typeof saved.collapsed === "boolean") out.collapsed = saved.collapsed;
-  if (saved.splitRatio !== undefined && Number.isFinite(Number(saved.splitRatio))) {
-    out.splitRatio = clamp(Number(saved.splitRatio), SPLIT_MIN, SPLIT_MAX);
-  }
   if (typeof saved.queueCover === "boolean") out.queueCover = saved.queueCover;
   if (typeof saved.lyricsVisible === "boolean") out.lyricsVisible = saved.lyricsVisible;
   if (saved.lyricJumpMode === "single" || saved.lyricJumpMode === "double") {
@@ -929,8 +945,13 @@ export function createSidebarUI(env) {
     return line ? String(line.text ?? "").trim() : "";
   });
 
+  // 由 RightSidebar 注入：切换到歌词视图前先量出“收起小歌词后”的信息区高度，
+  // 这样高度过渡和下方歌词面板的上浮能同步进行。
+  let measureLyricsCompactHeight = () => {};
+
   const setPanel = (panel) => {
     const next = panel === "lyrics" ? "lyrics" : "queue";
+    if (next === "lyrics" && viewState.panel !== "lyrics") measureLyricsCompactHeight();
     viewState.panel = next;
     if (settings.panelView !== next) settings.panelView = next;
   };
@@ -939,7 +960,10 @@ export function createSidebarUI(env) {
     () => settings.panelView,
     (value) => {
       const next = value === "lyrics" ? "lyrics" : "queue";
-      if (viewState.panel !== next) viewState.panel = next;
+      if (viewState.panel !== next) {
+        if (next === "lyrics") measureLyricsCompactHeight();
+        viewState.panel = next;
+      }
     },
   );
 
@@ -1153,12 +1177,22 @@ export function createSidebarUI(env) {
           const nodes = el.querySelectorAll(".ers-lyric-line");
           const node = nodes[targetIndex];
           if (!node) return;
+          // 顶部留白由 measure() 写入 viewportPad，但 DOM 要等下一次渲染才生效。
+          // 同一微任务里先 measure() 再量 offsetTop 会读到旧留白，高亮句会偏出一截；
+          // 这里把“已渲染留白 → 当前留白”的差值补上，等价格式化后的歌词位置。
+          const track = node.parentElement;
+          const renderedPad = track ? parseFloat(getComputedStyle(track).paddingTop) || 0 : 0;
+          const top = node.offsetTop + (viewportPad.value - renderedPad);
           // 面板里的歌词行因为翻译 / 罗马音而高度不一，用真实 DOM 位置居中
-          target = Math.max(0, node.offsetTop - (el.clientHeight - node.offsetHeight) / 2);
+          target = Math.max(0, top - (el.clientHeight - node.offsetHeight) / 2);
         }
         programmaticUntil = Date.now() + 800;
+        // 页面隐藏 / 最小化或窗口失焦时浏览器会暂停平滑滚动，歌词会停在旧位置；
+        // 这类情况下改用即时滚动，恢复窗口时当前句已经在正确位置。
+        const canAnimate = document.visibilityState === "visible" && document.hasFocus();
+        const behavior = smooth && canAnimate ? "smooth" : "auto";
         try {
-          el.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
+          el.scrollTo({ top: target, behavior });
         } catch {
           el.scrollTop = target;
         }
@@ -1689,7 +1723,10 @@ export function createSidebarUI(env) {
 
   const NowPlaying = defineComponent({
     name: "EchoRightSidebarNowPlaying",
-    props: { lyricsAutoHidden: { type: Boolean, default: false } },
+    props: {
+      lyricsAutoHidden: { type: Boolean, default: false },
+      lyricsPanelOpen: { type: Boolean, default: false },
+    },
     setup(props) {
       const coverFailed = ref(false);
       const coverUseFallback = ref(false);
@@ -2030,6 +2067,8 @@ export function createSidebarUI(env) {
         const modeLabel = `播放模式：${playMode.value.label}`;
         const tip = tipRatio.value;
         const tipPercent = tip === null ? 0 : tip * 100;
+        // 打开下方完整歌词面板后，顶部三行小歌词保留在 DOM 里但收起到 0 高度（见 .ers-strip-wrap.is-collapsed），
+        // 这样信息区高度可以随它一起平滑过渡。
         const showLyrics = settings.lyricsVisible && !props.lyricsAutoHidden;
 
         return h("section", { class: "ers-now", "aria-label": "正在播放" }, [
@@ -2086,8 +2125,18 @@ export function createSidebarUI(env) {
             h("div", { class: "ers-artist", title: artist.value }, artist.value),
           ]),
 
-          /* 三行歌词窗口 */
-          showLyrics ? h(LyricsWindow, { variant: "strip" }) : null,
+          /* 三行歌词窗口：歌词视图下平滑收起（仍保留 DOM，inert/aria-hidden 不参与交互） */
+          showLyrics
+            ? h(
+                "div",
+                {
+                  class: classNames("ers-strip-wrap", props.lyricsPanelOpen && "is-collapsed"),
+                  "aria-hidden": props.lyricsPanelOpen ? "true" : undefined,
+                  inert: props.lyricsPanelOpen,
+                },
+                [h(LyricsWindow, { variant: "strip" })],
+              )
+            : null,
 
           /* 进度 */
           h("div", { class: "ers-progress-block" }, [
@@ -2174,9 +2223,19 @@ export function createSidebarUI(env) {
                 onClick: togglePlay,
               },
               [
-                isLoading.value
-                  ? h("span", { class: "ers-spinner", "aria-hidden": "true" })
-                  : renderIcon(isPlaying.value ? "pause" : "play", 28),
+                h(
+                  "span",
+                  {
+                    key: isLoading.value ? "loading" : isPlaying.value ? "pause" : "play",
+                    class: "ers-play-icon",
+                    "aria-hidden": "true",
+                  },
+                  [
+                    isLoading.value
+                      ? h("span", { class: "ers-spinner" })
+                      : renderIcon(isPlaying.value ? "pause" : "play", 28),
+                  ],
+                ),
               ],
             ),
             h(
@@ -2206,7 +2265,17 @@ export function createSidebarUI(env) {
                 disabled: !trackAvailable || !favoriteAvailable.value || favoriteBusy.value,
                 onClick: toggleFavorite,
               },
-              [renderIcon(isFavorite.value ? "heartFilled" : "heart", 21)],
+              [
+                h(
+                  "span",
+                  {
+                    key: isFavorite.value ? "favorite" : "unfavorite",
+                    class: "ers-fav-icon",
+                    "aria-hidden": "true",
+                  },
+                  [renderIcon(isFavorite.value ? "heartFilled" : "heart", 21)],
+                ),
+              ],
             ),
             h(
               "button",
@@ -2378,6 +2447,10 @@ export function createSidebarUI(env) {
       const contextMenu = ref(null);
       const detailSong = ref(null);
       const queueMenuOpen = ref(false);
+      const queueMenuClosing = ref(false);
+      const detailClosing = ref(false);
+      const queueMenuKey = ref(0);
+      const detailKey = ref(0);
       const queueMenuEl = ref(null);
       const queueSwitchEl = ref(null);
       const queueSwitching = ref(false);
@@ -2385,6 +2458,10 @@ export function createSidebarUI(env) {
       let detailReturnIndex = -1;
       let pendingTimer = 0;
       let resizeObserver = null;
+      let contextMenuCloseTimer = 0;
+      let queueMenuCloseTimer = 0;
+      let detailCloseTimer = 0;
+      let contextMenuSeq = 0;
 
       const queue = computed(() => {
         const active = ctx.playlist.activeQueue?.value;
@@ -2494,10 +2571,7 @@ export function createSidebarUI(env) {
         if (count.value <= 0 || displayIndex.value < 0) return false;
         const pos = activePos.value;
         if (pos < 0) return true;
-        const rowTop = pos * ROW_HEIGHT;
-        const viewTop = scrollTop.value;
-        const viewBottom = viewTop + viewportHeight.value;
-        return !(rowTop >= viewTop - 1 && rowTop + ROW_HEIGHT <= viewBottom + 1);
+        return !isQueueRowFullyVisible(pos, scrollTop.value, viewportHeight.value);
       });
 
       const clearHover = () => {
@@ -2511,22 +2585,86 @@ export function createSidebarUI(env) {
         });
       };
 
-      const closeQueueMenu = (restoreFocus = false) => {
-        if (!queueMenuOpen.value) {
-          if (restoreFocus) focusQueueSwitch();
-          return;
+      const clearQueueMenuCloseTimer = () => {
+        if (queueMenuCloseTimer) {
+          clearTimeout(queueMenuCloseTimer);
+          queueMenuCloseTimer = 0;
         }
-        queueMenuOpen.value = false;
-        if (restoreFocus) focusQueueSwitch();
+      };
+      const clearContextMenuCloseTimer = () => {
+        if (contextMenuCloseTimer) {
+          clearTimeout(contextMenuCloseTimer);
+          contextMenuCloseTimer = 0;
+        }
+      };
+      const clearDetailCloseTimer = () => {
+        if (detailCloseTimer) {
+          clearTimeout(detailCloseTimer);
+          detailCloseTimer = 0;
+        }
       };
 
-      const closeMenus = () => {
-        contextMenu.value = null;
+      // 关闭队列切换菜单：焦点立即归还切换按钮，菜单本身短暂保留播放退场动画。
+      const closeQueueMenu = (restoreFocus = false, immediate = false) => {
+        if (restoreFocus) focusQueueSwitch();
+        if (!queueMenuOpen.value) return;
         queueMenuOpen.value = false;
+        clearQueueMenuCloseTimer();
+        if (immediate) {
+          queueMenuClosing.value = false;
+          return;
+        }
+        queueMenuClosing.value = true;
+        queueMenuCloseTimer = setTimeout(() => {
+          queueMenuCloseTimer = 0;
+          queueMenuClosing.value = false;
+        }, MENU_EXIT_MS);
+      };
+
+      // 关闭右键菜单：标记 closing 播放退场动画，定时后真正移除。
+      const closeContextMenu = (immediate = false) => {
+        const current = contextMenu.value;
+        if (!current || current.closing) return;
+        clearContextMenuCloseTimer();
+        if (immediate) {
+          contextMenu.value = null;
+          return;
+        }
+        contextMenu.value = { ...current, closing: true };
+        contextMenuCloseTimer = setTimeout(() => {
+          contextMenuCloseTimer = 0;
+          if (contextMenu.value && contextMenu.value.closing) contextMenu.value = null;
+        }, MENU_EXIT_MS);
+      };
+
+      const closeMenus = (immediate = false) => {
+        closeContextMenu(immediate);
+        closeQueueMenu(false, immediate);
+      };
+
+      // 关闭歌曲详情：先播放退场动画，再真正清空 detailSong（焦点恢复由 detailSong watcher 负责）。
+      const closeDetailDialog = (immediate = false) => {
+        if (!detailSong.value) return;
+        clearDetailCloseTimer();
+        if (immediate) {
+          detailClosing.value = false;
+          detailSong.value = null;
+          return;
+        }
+        if (detailClosing.value) return;
+        detailClosing.value = true;
+        detailCloseTimer = setTimeout(() => {
+          detailCloseTimer = 0;
+          detailClosing.value = false;
+          detailSong.value = null;
+        }, DIALOG_EXIT_MS);
       };
 
       watch(queueMenuOpen, (open) => {
         if (!open) return;
+        clearQueueMenuCloseTimer();
+        queueMenuClosing.value = false;
+        queueMenuKey.value += 1;
         void nextTick(() => {
           const menu = queueMenuEl.value;
           const items = menu ? Array.from(menu.querySelectorAll("button:not([disabled])")) : [];
@@ -2536,6 +2674,7 @@ export function createSidebarUI(env) {
       });
 
       const onQueueMenuKeydown = (event) => {
+        if (queueMenuClosing.value) return;
         const menu = queueMenuEl.value || event.currentTarget;
         const items = menu ? Array.from(menu.querySelectorAll("button:not([disabled])")) : [];
         if (!items.length) return;
@@ -2601,8 +2740,24 @@ export function createSidebarUI(env) {
         scrollToPosition(target);
       };
 
-      watch(activePos, (next) => {
-        if (next >= 0) scrollToPosition(next);
+      const currentQueueScrollTop = () => listEl.value?.scrollTop ?? scrollTop.value;
+      const currentQueueViewportHeight = () => listEl.value?.clientHeight || viewportHeight.value;
+
+      watch(activePos, (next, prev) => {
+        if (next < 0) return;
+        // 只有用户仍在看上一首（完整可见）时才自动跟随到新的当前歌；
+        // 用户手动滚动浏览队列别处时不打断，底部“回到正在播放”可一键返回。
+        if (
+          !shouldFollowActiveChange(
+            prev,
+            next,
+            currentQueueScrollTop(),
+            currentQueueViewportHeight(),
+          )
+        ) {
+          return;
+        }
+        scrollToPosition(next);
       });
 
       watch(
@@ -2610,8 +2765,8 @@ export function createSidebarUI(env) {
         () => {
           clearPending();
           clearHover();
-          closeMenus();
-          detailSong.value = null;
+          closeMenus(true);
+          closeDetailDialog(true);
           scrollTop.value = 0;
           if (listEl.value) listEl.value.scrollTop = 0;
           void nextTick(() => {
@@ -2652,6 +2807,9 @@ export function createSidebarUI(env) {
       onBeforeUnmount(() => {
         clearPendingTimer();
         clearHover();
+        clearQueueMenuCloseTimer();
+        clearContextMenuCloseTimer();
+        clearDetailCloseTimer();
         document.removeEventListener("pointerdown", onDocumentPointerDown, true);
         document.removeEventListener("keydown", onDocumentKeydown);
         if (resizeObserver) {
@@ -2750,8 +2908,10 @@ export function createSidebarUI(env) {
       };
 
       const openContextMenuAt = (x, y, song, index) => {
-        queueMenuOpen.value = false;
+        clearContextMenuCloseTimer();
+        closeQueueMenu(false);
         contextMenu.value = {
+          key: ++contextMenuSeq,
           song,
           index,
           x: clamp(Number(x) || 0, 8, Math.max(8, window.innerWidth - 196)),
@@ -2765,12 +2925,8 @@ export function createSidebarUI(env) {
         openContextMenuAt(event?.clientX, event?.clientY, song, index);
       };
 
-      const closeContextMenu = () => {
-        contextMenu.value = null;
-      };
-
       watch(contextMenu, (menu) => {
-        if (!menu) return;
+        if (!menu || menu.closing) return;
         void nextTick(() => {
           const first = ctxMenuEl.value?.querySelector("button:not([disabled])");
           if (first && typeof first.focus === "function") first.focus();
@@ -2778,6 +2934,7 @@ export function createSidebarUI(env) {
       });
 
       const onContextMenuKeydown = (event) => {
+        if (!contextMenu.value || contextMenu.value.closing) return;
         const menuEl = ctxMenuEl.value || event.currentTarget;
         const items = menuEl ? Array.from(menuEl.querySelectorAll("button:not([disabled])")) : [];
         if (!items.length) return;
@@ -2811,14 +2968,14 @@ export function createSidebarUI(env) {
 
       const handlePlayNext = async () => {
         const menu = contextMenu.value;
-        if (!menu) return;
+        if (!menu || menu.closing) return;
         closeContextMenu();
         await callPlaylistAction("下一首播放", () => ctx.playlist.playNext?.(menu.song));
       };
 
       const handleRemoveFromQueue = async () => {
         const menu = contextMenu.value;
-        if (!menu) return;
+        if (!menu || menu.closing) return;
         closeContextMenu();
         if (menu.index === rawActiveIndex.value) return;
         await callPlaylistAction("从队列移除", () => {
@@ -2830,7 +2987,7 @@ export function createSidebarUI(env) {
 
       const handleCopySong = async () => {
         const menu = contextMenu.value;
-        if (!menu) return;
+        if (!menu || menu.closing) return;
         const text = `${songTitle(menu.song)} - ${songArtist(menu.song)}`;
         closeContextMenu();
         const ok = await copyToClipboard(text);
@@ -2840,7 +2997,10 @@ export function createSidebarUI(env) {
 
       const handleViewDetail = () => {
         const menu = contextMenu.value;
-        if (!menu) return;
+        if (!menu || menu.closing) return;
+        clearDetailCloseTimer();
+        detailClosing.value = false;
+        detailKey.value += 1;
         detailReturnIndex = menu.index;
         detailSong.value = menu.song;
         closeContextMenu();
@@ -2860,6 +3020,7 @@ export function createSidebarUI(env) {
       });
 
       const onDetailDialogKeydown = (event) => {
+        if (detailClosing.value) return;
         if (event.key !== "Tab") return;
         const dialog = detailDialogEl.value;
         if (!dialog) return;
@@ -2947,7 +3108,7 @@ export function createSidebarUI(env) {
         if (contextMenu.value) closeMenus();
         else if (hadQueueMenu) closeQueueMenu(true);
         if (menuIndex >= 0) void nextTick(() => focusRowByIndex(menuIndex));
-        if (detailSong.value) detailSong.value = null;
+        if (detailSong.value) closeDetailDialog();
       };
 
       const handleRowClick = async (song, index) => {
@@ -3133,8 +3294,9 @@ export function createSidebarUI(env) {
         return h(
           "div",
           {
+            key: menu.key,
             ref: ctxMenuEl,
-            class: "ers-ctx-menu",
+            class: classNames("ers-ctx-menu", menu.closing && "is-closing"),
             role: "menu",
             "data-ers-context-menu": "true",
             style: { left: `${menu.x}px`, top: `${menu.y}px` },
@@ -3157,7 +3319,7 @@ export function createSidebarUI(env) {
       };
 
       const renderQueueMenu = () => {
-        if (!queueMenuOpen.value) return null;
+        if (!queueMenuOpen.value && !queueMenuClosing.value) return null;
         const list = queues.value;
         if (!list.length) return null;
         const currentId = String(queue.value?.id ?? "");
@@ -3194,8 +3356,9 @@ export function createSidebarUI(env) {
         return h(
           "div",
           {
+            key: queueMenuKey.value,
             ref: queueMenuEl,
-            class: "ers-queue-menu",
+            class: classNames("ers-queue-menu", queueMenuClosing.value && "is-closing"),
             role: "menu",
             "aria-label": "切换播放列表",
             "data-ers-queue-menu": "true",
@@ -3236,9 +3399,10 @@ export function createSidebarUI(env) {
         return h(
           "div",
           {
-            class: "ers-detail-backdrop",
+            key: detailKey.value,
+            class: classNames("ers-detail-backdrop", detailClosing.value && "is-closing"),
             onClick: () => {
-              detailSong.value = null;
+              closeDetailDialog();
             },
           },
           [
@@ -3246,7 +3410,7 @@ export function createSidebarUI(env) {
               "div",
               {
                 ref: detailDialogEl,
-                class: "ers-detail-dialog",
+                class: classNames("ers-detail-dialog", detailClosing.value && "is-closing"),
                 role: "dialog",
                 "aria-modal": "true",
                 "aria-label": "歌曲详情",
@@ -3278,7 +3442,7 @@ export function createSidebarUI(env) {
                       type: "button",
                       class: "ers-detail-btn is-primary",
                       onClick: () => {
-                        detailSong.value = null;
+                        closeDetailDialog();
                       },
                     },
                     "关闭",
@@ -3325,7 +3489,7 @@ export function createSidebarUI(env) {
                         disabled: queueSwitching.value,
                         onClick: (event) => {
                           event.stopPropagation();
-                          contextMenu.value = null;
+                          closeContextMenu(true);
                           if (queueMenuOpen.value) closeQueueMenu(true);
                           else queueMenuOpen.value = true;
                         },
@@ -3503,7 +3667,7 @@ export function createSidebarUI(env) {
   });
 
   /* ------------------------------------------------------------------ */
-  /* 侧栏根组件（展开 / 折叠窄条 / 分界线）                                */
+  /* 侧栏根组件（展开 / 折叠窄条 / 信息区高度）                            */
   /* ------------------------------------------------------------------ */
 
   const RightSidebar = defineComponent({
@@ -3511,6 +3675,9 @@ export function createSidebarUI(env) {
     setup() {
       const rootEl = ref(null);
       const rootHeight = ref(0);
+      // 歌词视图下收起小歌词后的信息区高度（px），用于高度过渡动画。
+      const compactNowHeight = ref(0);
+      const layoutReady = ref(false);
       const railCoverFailed = ref(false);
       const railCoverFallback = ref(false);
       const railTrack = computed(() => readCurrentTrack());
@@ -3518,7 +3685,6 @@ export function createSidebarUI(env) {
       const railCoverRaw = computed(() => getCoverFallbackUrl(railTrack.value));
       const railCoverSrc = computed(() => (railCoverFallback.value ? railCoverRaw.value : railCover.value));
       const railPlaying = computed(() => Boolean(ctx.player.isPlaying?.value));
-      const splitDrag = ref(null);
       let resizeObserver = null;
 
       watch(railCover, () => {
@@ -3526,9 +3692,36 @@ export function createSidebarUI(env) {
         railCoverFallback.value = false;
       });
 
+      const measureCompactNowHeight = () => {
+        const aside = rootEl.value;
+        if (!aside) return;
+        const now = aside.querySelector(".ers-now");
+        const actions = now?.querySelector(".ers-actions");
+        if (!now || !actions) return;
+        const wrap = now.querySelector(".ers-strip-wrap");
+        let stripBlock = 0;
+        if (wrap) {
+          const cs = getComputedStyle(wrap);
+          stripBlock =
+            wrap.getBoundingClientRect().height +
+            (parseFloat(cs.marginTop) || 0) +
+            (parseFloat(cs.marginBottom) || 0);
+        }
+        const height = Math.round(
+          actions.getBoundingClientRect().bottom - now.getBoundingClientRect().top - stripBlock,
+        );
+        if (height > 0) compactNowHeight.value = height;
+      };
+      measureLyricsCompactHeight = measureCompactNowHeight;
+
       const measureRoot = () => {
         const el = rootEl.value;
-        if (el && el.clientHeight > 0) rootHeight.value = el.clientHeight;
+        if (el && el.clientHeight > 0) {
+          const changed = rootHeight.value !== el.clientHeight;
+          rootHeight.value = el.clientHeight;
+          // 侧栏高度变化会改变封面等元素尺寸，歌词视图下需重新量一次紧凑高度。
+          if (changed) void nextTick(() => measureCompactNowHeight());
+        }
       };
 
       onMounted(() => {
@@ -3537,16 +3730,30 @@ export function createSidebarUI(env) {
           resizeObserver = new ResizeObserver(measureRoot);
           resizeObserver.observe(rootEl.value);
         }
+        void nextTick(() => {
+          measureCompactNowHeight();
+          const enable = () => {
+            layoutReady.value = true;
+          };
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(enable);
+          else enable();
+        });
       });
 
       onBeforeUnmount(() => {
+        measureLyricsCompactHeight = () => {};
         if (resizeObserver) {
           resizeObserver.disconnect();
           resizeObserver = null;
         }
       });
 
-      const nowHeight = computed(() => (rootHeight.value > 0 ? rootHeight.value * settings.splitRatio : 0));
+      // 播放列表视图信息区固定为侧栏的一半；歌词视图则收紧到内容高度（见 compactNowHeight）。
+      const baseNowHeight = computed(() => (rootHeight.value > 0 ? Math.round(rootHeight.value * 0.5) : 0));
+      const nowHeight = computed(() => {
+        if (viewState.panel === "lyrics" && compactNowHeight.value > 0) return compactNowHeight.value;
+        return baseNowHeight.value;
+      });
       const lyricRowHeight = computed(() =>
         Math.max(16, Math.round(Number(settings.lyricsFontSize) * Number(settings.lyricsLineHeight))),
       );
@@ -3563,17 +3770,19 @@ export function createSidebarUI(env) {
       );
       const hasVisibleLyricSubs = computed(() => Boolean(settings.lyricsVisible) && lyricSubCount.value > 0);
       // 维持 2.2 的自动隐藏阈值；有翻译 / 罗马音时通过紧凑间距来保证 50% 分界仍能完整显示。
-      const squeezed = computed(() => rootHeight.value > 0 && nowHeight.value < 480);
-      const tiny = computed(() => rootHeight.value > 0 && nowHeight.value < 300);
+      const squeezed = computed(() => rootHeight.value > 0 && baseNowHeight.value < 480);
+      const tiny = computed(() => rootHeight.value > 0 && baseNowHeight.value < 300);
       const lyricsAutoHidden = computed(
-        () => rootHeight.value > 0 && nowHeight.value < LYRICS_AUTO_HIDE_BELOW + (lyricSubCount.value > 1 ? 18 : 0),
+        () =>
+          rootHeight.value > 0 &&
+          baseNowHeight.value < LYRICS_AUTO_HIDE_BELOW + (lyricSubCount.value > 1 ? 18 : 0),
       );
       const subsCompact = computed(
-        () => hasVisibleLyricSubs.value && rootHeight.value > 0 && nowHeight.value < 430,
+        () => hasVisibleLyricSubs.value && rootHeight.value > 0 && baseNowHeight.value < 430,
       );
       const coverSize = computed(() => {
         if (rootHeight.value <= 0) return 132;
-        return clamp(Math.round(nowHeight.value * (squeezed.value ? 0.25 : 0.27)), 52, 168);
+        return clamp(Math.round(baseNowHeight.value * (squeezed.value ? 0.25 : 0.27)), 52, 168);
       });
       const themeAccentColor = computed(() => {
         const preset = THEME_ACCENT_PRESETS.find((item) => item.id === settings.themeAccent);
@@ -3611,60 +3820,6 @@ export function createSidebarUI(env) {
         settings.detached = true;
       };
 
-      const onSplitterDown = (event) => {
-        if (event.pointerType === "mouse" && event.button !== 0) return;
-        const root = rootEl.value;
-        if (!root) return;
-        event.preventDefault();
-        splitDrag.value = {
-          pointerId: event.pointerId,
-          startY: event.clientY,
-          startRatio: settings.splitRatio,
-          height: Math.max(1, root.getBoundingClientRect().height),
-        };
-        try {
-          event.currentTarget.setPointerCapture(event.pointerId);
-        } catch {
-          /* ignore */
-        }
-      };
-
-      const onSplitterMove = (event) => {
-        const drag = splitDrag.value;
-        if (!drag) return;
-        if (drag.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
-        const ratio = clamp(
-          drag.startRatio + (event.clientY - drag.startY) / drag.height,
-          SPLIT_MIN,
-          SPLIT_MAX,
-        );
-        settings.splitRatio = Math.round(ratio * 10000) / 10000;
-      };
-
-      const endSplitterDrag = (event) => {
-        const drag = splitDrag.value;
-        if (!drag) return;
-        splitDrag.value = null;
-        try {
-          event?.currentTarget?.releasePointerCapture?.(drag.pointerId);
-        } catch {
-          /* ignore */
-        }
-      };
-
-      const onSplitterKey = (event) => {
-        const step = event.shiftKey ? 0.05 : 0.02;
-        let next = null;
-        if (event.key === "ArrowUp") next = settings.splitRatio - step;
-        else if (event.key === "ArrowDown") next = settings.splitRatio + step;
-        else if (event.key === "Home") next = SPLIT_MIN;
-        else if (event.key === "End") next = SPLIT_MAX;
-        if (next === null) return;
-        event.preventDefault();
-        event.stopPropagation();
-        settings.splitRatio = clamp(Math.round(next * 1000) / 1000, SPLIT_MIN, SPLIT_MAX);
-      };
-
       return () => {
         const collapsed = !windowMode && Boolean(settings.collapsed);
         const rootClass = classNames(
@@ -3672,6 +3827,7 @@ export function createSidebarUI(env) {
           collapsed ? "ers-collapsed" : "ers-expanded",
           windowMode && "ers-in-window",
           windowMode && settings.floatMini && "ers-window-mini",
+          layoutReady.value && "ers-layout-ready",
           squeezed.value && "is-now-squeezed",
           tiny.value && "is-now-tiny",
           subsCompact.value && "ers-subs-compact",
@@ -3679,7 +3835,7 @@ export function createSidebarUI(env) {
           settings.lyricsTextStroke && "ers-lyric-stroke",
         );
         const rootStyle = {
-          "--ers-split-ratio": String(settings.splitRatio),
+          "--ers-now-h": `${nowHeight.value}px`,
           "--ers-cover-size": `${coverSize.value}px`,
           "--ers-lyric-size": `${settings.lyricsFontSize}px`,
           "--ers-lyric-row-h": `${lyricRowHeight.value}px`,
@@ -3696,29 +3852,6 @@ export function createSidebarUI(env) {
           rootStyle["--ers-accent-text"] = themeAccentColor.value;
           rootStyle["--ers-on-accent"] = contrastTextFor(themeAccentColor.value);
         }
-
-        const splitter = h(
-          "div",
-          {
-            class: classNames("ers-splitter", splitDrag.value && "is-dragging"),
-            role: "separator",
-            tabindex: 0,
-            "aria-orientation": "horizontal",
-            "aria-label": "调整音乐信息区与下方区域的高度",
-            "aria-valuemin": 33,
-            "aria-valuemax": 67,
-            "aria-valuenow": Math.round(settings.splitRatio * 100),
-            "aria-valuetext": `音乐信息区占 ${Math.round(settings.splitRatio * 100)}%`,
-            title: "上下拖动调整音乐信息区高度（↑ 缩小 / ↓ 放大，Shift 加速）",
-            onPointerdown: onSplitterDown,
-            onPointermove: onSplitterMove,
-            onPointerup: endSplitterDrag,
-            onPointercancel: endSplitterDrag,
-            onLostPointercapture: endSplitterDrag,
-            onKeydown: onSplitterKey,
-          },
-          [h("span", { class: "ers-splitter-grip", "aria-hidden": "true" }, [h("i"), h("i"), h("i")])],
-        );
 
         const rail = windowMode
           ? null
@@ -3863,8 +3996,10 @@ export function createSidebarUI(env) {
                   },
                   [renderIcon("chevronsRight", 17, 2)],
                 ),
-            h(NowPlaying, { lyricsAutoHidden: lyricsAutoHidden.value }),
-            splitter,
+            h(NowPlaying, {
+              lyricsAutoHidden: lyricsAutoHidden.value,
+              lyricsPanelOpen: viewState.panel === "lyrics",
+            }),
             viewState.panel === "lyrics"
               ? h(LyricsWindow, { variant: "panel" })
               : h(QueuePanel),

@@ -13,8 +13,6 @@ import {
   WIDTH_MAX,
   COLLAPSED_WIDTH,
   WIDTH_PRESETS,
-  SPLIT_MIN,
-  SPLIT_MAX,
   FLOAT_WINDOW_ID,
   BRIDGE_KEY,
   WINDOW_MAILBOX_KEY,
@@ -93,6 +91,31 @@ export function activate(ctx) {
     mailboxTimer = 0;
   }
 
+  // 独立窗口存在性检查：只在分离状态下运行，停靠时不需要空转的 2 秒定时器。
+  function startWindowWatch() {
+    if (windowWatchTimer || disposed) return;
+    windowWatchTimer = setInterval(async () => {
+      if (disposed || quitting || !settings.detached) return;
+      if (Date.now() - lastShownAt < 2500) return;
+      try {
+        if (!ctx.windows || typeof ctx.windows.getBounds !== "function") return;
+        const result = await ctx.windows.getBounds(FLOAT_WINDOW_ID);
+        if ((!result || result.ok === false) && !disposed && !quitting && settings.detached) {
+          settings.detached = false;
+          scheduleSave();
+        }
+      } catch {
+        /* ignore */
+      }
+    }, 2000);
+  }
+
+  function stopWindowWatch() {
+    if (!windowWatchTimer) return;
+    clearInterval(windowWatchTimer);
+    windowWatchTimer = 0;
+  }
+
   async function loadSettings() {
     try {
       // 每次插件激活都清空上一轮遗留的窗口消息，避免旧消息被重复处理
@@ -106,6 +129,7 @@ export function activate(ctx) {
     // 只有独立窗口存在时才需要轮询消息邮箱与写桥快照；停靠状态保持零轮询。
     if (settings.detached) {
       startMailboxTimer();
+      startWindowWatch();
       writeBridge();
     }
   }
@@ -139,6 +163,7 @@ export function activate(ctx) {
   let lastMailboxId = 0;
   let mailboxBusy = false;
   let mailboxTimer = 0;
+  let windowWatchTimer = 0;
   let bridgeQueueSig = "";
   let bridgeQueueList = [];
   let bridgeQueueMeta = {};
@@ -262,7 +287,6 @@ export function activate(ctx) {
         "width",
         "rotateCover",
         "collapsed",
-        "splitRatio",
         "queueCover",
         "lyricsVisible",
         "lyricJumpMode",
@@ -488,9 +512,11 @@ export function activate(ctx) {
     (value) => {
       if (value) {
         startMailboxTimer();
+        startWindowWatch();
         writeBridge();
       } else {
         stopMailboxTimer();
+        stopWindowWatch();
       }
       void syncDetachedWindow();
     },
@@ -511,23 +537,6 @@ export function activate(ctx) {
     },
   );
 
-  // 用户用窗口关闭按钮/Alt+F4 关掉独立窗口时，主界面自动恢复侧栏；
-  // 应用退出时 beforeunload 会把 quitting 置为 true，不会误改「分离」状态。
-  const windowWatchTimer = setInterval(async () => {
-    if (disposed || quitting || !settings.detached) return;
-    if (Date.now() - lastShownAt < 2500) return;
-    try {
-      if (!ctx.windows || typeof ctx.windows.getBounds !== "function") return;
-      const result = await ctx.windows.getBounds(FLOAT_WINDOW_ID);
-      if ((!result || result.ok === false) && !disposed && !quitting && settings.detached) {
-        settings.detached = false;
-        scheduleSave();
-      }
-    } catch {
-      /* ignore */
-    }
-  }, 2000);
-
   /* ------------------------------------------------------------------ */
   /* 全部设置统一保存 + 同步给独立窗口                                     */
   /* ------------------------------------------------------------------ */
@@ -546,7 +555,8 @@ export function activate(ctx) {
   );
 
   const stopQueueBridgeWatch = watch(
-    () => [ctx.playlist?.activeQueue?.value, ctx.playlist?.queues?.value],
+    // 停靠状态没有独立窗口，不收集队列依赖：避免每次队列变动都深度遍历整份歌单。
+    () => (settings.detached ? [ctx.playlist?.activeQueue?.value, ctx.playlist?.queues?.value] : null),
     () => writeBridge(),
     { deep: true },
   );
@@ -584,15 +594,6 @@ export function activate(ctx) {
       const rangePercent = computed(() =>
         clamp((settings.width - WIDTH_MIN) / (WIDTH_MAX - WIDTH_MIN), 0, 1) * 100,
       );
-      const splitValue = computed(() => Math.round(settings.splitRatio * 100));
-      const splitPercent = computed(() =>
-        clamp((settings.splitRatio - SPLIT_MIN) / (SPLIT_MAX - SPLIT_MIN), 0, 1) * 100,
-      );
-      const setSplitPercent = (value) => {
-        const number = Number(value);
-        if (!Number.isFinite(number)) return;
-        settings.splitRatio = clamp(Math.round(number) / 100, SPLIT_MIN, SPLIT_MAX);
-      };
       const setNumber = (key, value, min, max) => {
         const number = Number(value);
         if (!Number.isFinite(number)) return;
@@ -821,40 +822,6 @@ export function activate(ctx) {
                 );
               }),
             ),
-          ]),
-        });
-
-        layoutItems.push({
-          text: "音乐信息区高度 分界线 splitRatio 33 67 比例",
-          node: h("div", { class: "ers-setting-block", "data-ers-setting-row": "splitRatio" }, [
-            h("div", { class: "ers-setting-copy" }, [
-              h("div", { class: "ers-setting-title-row" }, [
-                h("span", { class: "ers-setting-title" }, "音乐信息区高度"),
-                h("span", { class: "ers-setting-value" }, `${splitValue.value}%`),
-              ]),
-              h(
-                "span",
-                { class: "ers-setting-desc" },
-                "也可直接拖动正在播放信息区与播放列表之间的分界线；范围 33%–67%，缩小到一定程度会自动隐藏歌词，重新拉大恢复",
-              ),
-            ]),
-            h("div", { class: "ers-setting-range" }, [
-              h("span", { class: "ers-range-bound" }, "33"),
-              h("input", {
-                class: "ers-range",
-                type: "range",
-                min: 33,
-                max: 67,
-                step: 1,
-                value: splitValue.value,
-                style: { "--ers-range-pct": `${splitPercent.value.toFixed(2)}%` },
-                "aria-label": "音乐信息区高度占比",
-                "data-ers-setting": "splitRatio",
-                onInput: (event) => setSplitPercent(event.target.value),
-                onChange: (event) => setSplitPercent(event.target.value),
-              }),
-              h("span", { class: "ers-range-bound" }, "67"),
-            ]),
           ]),
         });
 
@@ -1163,13 +1130,21 @@ export function activate(ctx) {
                     h("span", { class: "ers-settings-group-count" }, String(group.items.length)),
                   ],
                 ),
-                collapsed
-                  ? null
-                  : h(
+                h(
+                  "div",
+                  {
+                    class: classNames("ers-settings-group-collapse", collapsed && "is-collapsed"),
+                    "aria-hidden": collapsed ? "true" : undefined,
+                    inert: collapsed,
+                  },
+                  [
+                    h(
                       "div",
                       { class: "ers-settings-group-body", id: `ers-settings-group-${group.id}` },
                       group.items.map((item) => item.node),
                     ),
+                  ],
+                ),
               ],
             );
           }),
@@ -1183,7 +1158,7 @@ export function activate(ctx) {
                 type: "button",
                 class: "ers-reset-btn",
                 title:
-                  "恢复外观与播放默认设置（288px、旋转开启、不折叠、50% 分界、显示歌词与封面、单击跳转、歌词面板默认透明；保留独立窗口状态与位置）",
+                  "恢复外观与播放默认设置（288px、旋转开启、不折叠、显示歌词与封面、单击跳转、歌词面板默认透明；保留独立窗口状态与位置）",
                 onClick: resetDefaults,
               },
               "恢复默认设置",
@@ -1217,7 +1192,7 @@ export function activate(ctx) {
   const settingsRegistration = ctx.ui.settings.define({
     id: "echo-right-sidebar",
     title: "右侧播放栏",
-    description: "调整侧栏宽度、显示元素、歌词交互、分界线与独立窗口",
+      description: "调整侧栏宽度、显示元素、歌词交互与独立窗口",
     component: SettingsPanel,
   });
 
@@ -1271,7 +1246,7 @@ export function activate(ctx) {
   ctx.dispose(() => {
     disposed = true;
     if (saveTimer) clearTimeout(saveTimer);
-    clearInterval(windowWatchTimer);
+    stopWindowWatch();
     stopMailboxTimer();
     window.removeEventListener("beforeunload", onBeforeUnload);
     safeDispose(stopDetachedWatch);
