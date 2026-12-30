@@ -12,6 +12,7 @@ import {
   WIDTH_MIN,
   WIDTH_MAX,
   COLLAPSED_WIDTH,
+  FLOAT_COLLAPSED_WIDTH,
   WIDTH_PRESETS,
   FLOAT_WINDOW_ID,
   BRIDGE_KEY,
@@ -19,9 +20,12 @@ import {
   WINDOW_QUEUE_KEY,
   FLOAT_DEFAULT_WIDTH,
   FLOAT_DEFAULT_HEIGHT,
+  FLOAT_MAX_HEIGHT,
+  FLOAT_MIN_HEIGHT,
   clamp,
   classNames,
   normalizePrefs,
+  normalizeFloatEdge,
   sanitizeFloatBounds,
   createSidebarUI,
   THEME_ACCENT_PRESETS,
@@ -251,8 +255,8 @@ export function activate(ctx) {
     }
   }
 
-  function writeBridge() {
-    if (disposed || !settings.detached) return;
+  function writeBridge(force = false) {
+    if (disposed || (!settings.detached && !force)) return;
     bridgeSeq += 1;
     refreshBridgeQueue();
     writeWindowQueueSnapshot();
@@ -279,6 +283,9 @@ export function activate(ctx) {
     }
     if (data.type === "dock") {
       settings.detached = false;
+      // 停靠握手：主窗口已恢复侧栏，这里强制写一份最终桥快照（prefs.detached = false）
+      // 作为确认；独立窗口收到后才隐藏自己。
+      writeBridge(true);
       return;
     }
     if (data.type === "prefs" && data.prefs && typeof data.prefs === "object") {
@@ -297,10 +304,7 @@ export function activate(ctx) {
         "lyricsFontFamily",
         "lyricsFontWeight",
         "lyricsTextAlign",
-        "lyricsTextShadow",
-        "lyricsTextStroke",
         "lyricOffsets",
-        "lyricsPanelOpacity",
         "lyricsPanelBlur",
         "coverBackdropBlur",
         "panelView",
@@ -310,8 +314,8 @@ export function activate(ctx) {
         "floatAlwaysOnTop",
         "floatOpacity",
         "floatRadius",
-        "floatShadow",
         "floatMini",
+        "floatCollapsed",
       ];
       for (const key of keys) {
         if (settings[key] !== merged[key]) settings[key] = merged[key];
@@ -322,7 +326,7 @@ export function activate(ctx) {
       const bounds = sanitizeFloatBounds(data.bounds);
       if (!bounds) return;
       settings.floatBounds = bounds;
-      if (typeof data.edge === "string") settings.floatEdge = data.edge.slice(0, 40);
+      if (typeof data.edge === "string") settings.floatEdge = normalizeFloatEdge(data.edge);
       scheduleSave();
       return;
     }
@@ -405,6 +409,24 @@ export function activate(ctx) {
     mailboxBusy = false;
   }
 
+  // 主窗口被遮挡或最小化时浏览器会暂停/节流后台定时器；恢复可见或重新获得焦点时
+  // 立即处理一次消息邮箱，避免独立窗口的停靠等请求被拖延。
+  const onMainWindowActive = () => {
+    if (disposed || !settings.detached) return;
+    try {
+      if (document.visibilityState === "hidden") return;
+    } catch {
+      /* ignore */
+    }
+    void drainWindowMailbox();
+  };
+  try {
+    document.addEventListener("visibilitychange", onMainWindowActive);
+    window.addEventListener("focus", onMainWindowActive);
+  } catch {
+    /* ignore */
+  }
+
   /* ------------------------------------------------------------------ */
   /* 独立窗口：EchoMusic 公开的 ctx.windows API                           */
   /* ------------------------------------------------------------------ */
@@ -438,11 +460,44 @@ export function activate(ctx) {
     });
   }
 
+  const rawFloatBounds = (value) => {
+    if (!value || typeof value !== "object") return null;
+    const x = Number(value.x);
+    const y = Number(value.y);
+    const width = Number(value.width);
+    const height = Number(value.height);
+    if (![x, y, width, height].every((number) => Number.isFinite(number))) return null;
+    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  };
+
   async function showFloatWindow() {
     if (!ctx.windows || typeof ctx.windows.show !== "function") {
       throw new Error("当前 EchoMusic 版本不支持独立窗口（ctx.windows.show 不存在）");
     }
-    const bounds = sanitizeFloatBounds(settings.floatBounds) || defaultFloatBounds();
+    const saved = sanitizeFloatBounds(settings.floatBounds) || defaultFloatBounds();
+    const edge = normalizeFloatEdge(settings.floatEdge);
+    const snappedSide = edge === "left" || edge === "right";
+    const collapsed = Boolean(settings.floatCollapsed) && snappedSide;
+    const width = collapsed ? FLOAT_COLLAPSED_WIDTH : saved.width;
+    const x = collapsed
+      ? edge === "left"
+        ? saved.x
+        : saved.x + saved.width - width
+      : saved.x;
+    let y = saved.y;
+    let height = saved.height;
+    if (snappedSide) {
+      // 贴边是“满工作区高度的侧边栏”：先用主窗口所在屏幕的工作区高度打开，窗口加载后再按自身所在屏幕校正。
+      // x 继续使用已保存的贴边位置，避免把多显示器上的窗口搬回主显示器。
+      const mainScreen = window.screen;
+      const availTop = Number.isFinite(Number(mainScreen?.availTop)) ? Number(mainScreen.availTop) : 0;
+      const availHeight = Number(mainScreen?.availHeight) || 0;
+      if (availHeight > 0) {
+        y = availTop;
+        height = clamp(availHeight, FLOAT_MIN_HEIGHT, FLOAT_MAX_HEIGHT);
+      }
+    }
+    const bounds = { ...saved, x, y, width, height };
     const options = {
       x: bounds.x,
       y: bounds.y,
@@ -455,7 +510,7 @@ export function activate(ctx) {
     if (result && result.ok === false) throw new Error(result.error || "打开独立窗口失败");
     // 实测 Windows 上新建这个透明无边框窗口时，首次 getBounds 会比请求宽度大 8px；
     // 对已存在的窗口再 show 一次走 setBounds，可精确回到保存的尺寸，避免每次重启“长胖”。
-    const actual = sanitizeFloatBounds(result && result.bounds);
+    const actual = rawFloatBounds(result && result.bounds);
     if (
       actual &&
       (Math.abs(actual.width - bounds.width) > 1 ||
@@ -468,9 +523,16 @@ export function activate(ctx) {
       else result = await ctx.windows.getBounds?.(FLOAT_WINDOW_ID) ?? result;
     }
     lastShownAt = Date.now();
-    const settled = sanitizeFloatBounds(result && result.bounds) || actual;
-    if (settled) {
-      settings.floatBounds = settled;
+    const settledRaw = rawFloatBounds(result && result.bounds) || actual;
+    if (settledRaw) {
+      if (snappedSide) {
+        // 贴边时真实窗口是满高侧边栏；floatBounds 始终保留未贴边恢复几何（展开宽度 / 未贴边 y 与高度）。
+        // 不能把满高写回，否则离开边缘或重启后回不到用户原来的窗口大小。
+        settings.floatBounds = { ...saved };
+      } else {
+        const settled = sanitizeFloatBounds(settledRaw);
+        if (settled) settings.floatBounds = settled;
+      }
       scheduleSave();
     }
   }
@@ -615,10 +677,12 @@ export function activate(ctx) {
         const detached = settings.detached;
         const floatBounds = settings.floatBounds ? { ...settings.floatBounds } : null;
         const floatEdge = settings.floatEdge;
+        const floatCollapsed = Boolean(settings.floatCollapsed);
         const defaults = normalizePrefs(null);
         defaults.detached = detached;
         defaults.floatBounds = floatBounds;
         defaults.floatEdge = floatEdge;
+        defaults.floatCollapsed = floatCollapsed;
         Object.assign(settings, defaults);
         searchQuery.value = "";
         resetNotice.value = true;
@@ -939,7 +1003,7 @@ export function activate(ctx) {
           },
           presetChoice({
             label: "歌词字重",
-            description: "调整歌词文字粗细，常规、中等、半粗或加粗；当前句与其它歌词保持一致字重",
+            description: "调整歌词文字粗细：常规或加粗；当前句与其它歌词保持一致字重",
             key: "lyricsFontWeight",
             options: LYRICS_FONT_WEIGHT_OPTIONS,
             current: settings.lyricsFontWeight,
@@ -949,7 +1013,7 @@ export function activate(ctx) {
           }),
           presetChoice({
             label: "歌词对齐",
-            description: "歌词在面板和三行小歌词中的对齐方式：居中或左对齐",
+            description: "歌词在面板和三行小歌词中的对齐方式：居中、左对齐或右对齐",
             key: "lyricsTextAlign",
             options: LYRICS_TEXT_ALIGN_OPTIONS,
             current: settings.lyricsTextAlign,
@@ -957,16 +1021,6 @@ export function activate(ctx) {
               settings.lyricsTextAlign = value;
             },
           }),
-          toggleRow(
-            "歌词文字阴影",
-            "为歌词叠加柔和阴影，在透明背景、关闭毛玻璃或复杂封面上更易读",
-            "lyricsTextShadow",
-          ),
-          toggleRow(
-            "歌词文字描边",
-            "为歌词添加细描边，适合歌词面板完全透明、关闭背景模糊时使用",
-            "lyricsTextStroke",
-          ),
           {
             text: "歌词偏移校准 每首歌独立 按歌曲记忆 默认隐藏 悬停显示 lyricOffsets -0.5s -0.1s 归零 +0.1s +0.5s",
             node: h("div", { class: "ers-setting-block", "data-ers-setting-row": "lyricOffsets" }, [
@@ -981,17 +1035,8 @@ export function activate(ctx) {
             ]),
           },
           rangeRow(
-            "歌词面板不透明度",
-            "完整歌词面板的背景不透明度，0% 完全透明（默认）、100% 不透明",
-            "lyricsPanelOpacity",
-            0,
-            100,
-            1,
-            (value) => `${value}%`,
-          ),
-          rangeRow(
             "歌词面板毛玻璃",
-            "完整歌词面板的 backdrop blur 强度，0–24px；需要面板不是完全透明才明显",
+            "完整歌词面板的 backdrop blur 强度，0–24px；面板背景始终透明",
             "lyricsPanelBlur",
             0,
             24,
@@ -1022,10 +1067,10 @@ export function activate(ctx) {
         const windowItems = [
           toggleRow(
             "分离为独立窗口",
-            "主界面回收侧栏宽度；窗口可拖动、吸附屏幕边缘、缩放并可停靠回右侧",
+            "主界面回收侧栏宽度；窗口可拖动（标题 / 空白区域均可）、左右贴边后成为满工作区高度的侧边栏并可收为窄条、可缩放并可停靠回右侧",
             "detached",
           ),
-          toggleRow("独立窗口置顶", "让独立窗口始终显示在其它窗口上方", "floatAlwaysOnTop"),
+          toggleRow("独立窗口置顶", "让独立窗口始终显示在其它窗口上方（只影响独立窗口，不影响主窗口）", "floatAlwaysOnTop"),
           rangeRow(
             "窗口透明度",
             "控制独立窗口面板背景的透明程度，40%–100%，默认 100%",
@@ -1044,7 +1089,6 @@ export function activate(ctx) {
             1,
             (value) => `${value}px`,
           ),
-          toggleRow("窗口阴影", "关闭后去掉独立窗口的外阴影", "floatShadow"),
           toggleRow(
             "迷你模式",
             "独立窗口只显示正在播放信息（封面、歌名、进度与播放控制），隐藏队列和快捷操作",
@@ -1249,6 +1293,12 @@ export function activate(ctx) {
     stopWindowWatch();
     stopMailboxTimer();
     window.removeEventListener("beforeunload", onBeforeUnload);
+    try {
+      document.removeEventListener("visibilitychange", onMainWindowActive);
+      window.removeEventListener("focus", onMainWindowActive);
+    } catch {
+      /* ignore */
+    }
     safeDispose(stopDetachedWatch);
     safeDispose(stopTopWatch);
     safeDispose(stopSettingsWatch);

@@ -21,12 +21,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   lyricsFontSize: 13,
   lyricsLineHeight: 2,
   lyricsFontFamily: "inherit",
-  lyricsFontWeight: 500,
+  lyricsFontWeight: 400,
   lyricsTextAlign: "center",
-  lyricsTextShadow: false,
-  lyricsTextStroke: false,
   lyricOffsets: {},
-  lyricsPanelOpacity: 0,
   lyricsPanelBlur: 0,
   coverBackdropBlur: true,
   panelView: "queue",
@@ -39,8 +36,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   floatAlwaysOnTop: false,
   floatOpacity: 100,
   floatRadius: 18,
-  floatShadow: true,
   floatMini: false,
+  floatCollapsed: false,
 });
 
 const THEME_ACCENT_PRESETS = [
@@ -81,13 +78,12 @@ const LYRICS_FONT_OPTIONS = [
 const LYRICS_FONT_FAMILY_IDS = LYRICS_FONT_OPTIONS.map((option) => option.id);
 const LYRICS_FONT_WEIGHT_OPTIONS = [
   { value: 400, label: "常规" },
-  { value: 500, label: "中等" },
-  { value: 600, label: "半粗" },
   { value: 700, label: "加粗" },
 ];
 const LYRICS_TEXT_ALIGN_OPTIONS = [
   { value: "center", label: "居中" },
   { value: "left", label: "左对齐" },
+  { value: "right", label: "右对齐" },
 ];
 const LYRIC_OFFSET_MIN = -5;
 const LYRIC_OFFSET_MAX = 5;
@@ -163,12 +159,13 @@ const WIDTH_PRESETS = [
   { label: "宽", value: 360 },
 ];
 
-const LYRICS_AUTO_HIDE_BELOW = 405;
 const LYRICS_LINE_HEIGHT = 26;
 const ROW_HEIGHT = 54;
 // 浮层 / 弹窗退场动画时长（与 style.css 中的动画保持一致）。
 const MENU_EXIT_MS = 180;
 const DIALOG_EXIT_MS = 200;
+// 对唱歌词左右行各自让出的对侧缩进（与 CSS 中 padding 的百分比保持一致）。
+const DUET_SIDE_WIDTH_RATIO = 0.82;
 const VIRTUALIZE_AFTER = 240;
 const VIRTUAL_OVERSCAN = 8;
 
@@ -185,6 +182,8 @@ const FLOAT_MIN_HEIGHT = 480;
 const FLOAT_MAX_HEIGHT = 1600;
 const FLOAT_DEFAULT_WIDTH = 304;
 const FLOAT_DEFAULT_HEIGHT = 760;
+// 独立窗口收为窄条时的真实窗口宽度：Windows 上无边框窗口的最小实际宽度约 48px（46px 会被系统补到 48）。
+const FLOAT_COLLAPSED_WIDTH = 48;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -379,6 +378,28 @@ const sanitizeFloatBounds = (value) => {
 };
 
 /**
+ * 贴边状态只保留左右边缘（上/下吸附在 v2.6.1 关闭）。
+ * 旧版本可能保存了 "right+bottom" / "top" 等组合，这里统一收敛为 left / right / ""。
+ */
+const normalizeFloatEdge = (value) => {
+  if (typeof value !== "string") return "";
+  const parts = value.split(/[+,\s]+/).filter(Boolean);
+  return parts.find((part) => part === "left" || part === "right") || "";
+};
+
+/**
+ * 歌词滚轮平滑滚动的一帧位置：按帧间隔 dt 做指数缓动（帧率无关），
+ * 返回当前 scrollTop 应向目标逼近到的位置。
+ */
+const computeWheelScrollStep = (current, target, dtMs, timeConstant = 90) => {
+  const from = Number(current) || 0;
+  const to = Number(target) || 0;
+  const dt = clamp(Number(dtMs) || 16, 1, 48);
+  const tau = Math.max(1, Number(timeConstant) || 90);
+  return from + (to - from) * (1 - Math.exp(-dt / tau));
+};
+
+/**
  * 队列桥签名：除了队列 ID 与数量，还覆盖队列标题、当前活动项和每首歌的
  * 元数据。只要重命名播放列表或歌曲标题 / 歌手 / 专辑 / 封面 / 时长变化，
  * 签名就会变化，独立窗口下次写桥时会拿到新数据。
@@ -488,6 +509,173 @@ function lyricLinesSignature(lines) {
   return `${list.length}:${hash >>> 0}`;
 }
 
+/* -------------------------------------------------------------------------- */
+/* 对唱歌词：从歌词文本的角色标签推断声部（EchoMusic 的歌词快照没有声部字段）   */
+/* -------------------------------------------------------------------------- */
+
+const DUET_CHORUS_WORDS = new Set([
+  "合",
+  "合唱",
+  "齐唱",
+  "全体",
+  "两人",
+  "二人",
+  "双人",
+  "一起",
+  "对唱",
+  "both",
+  "all",
+  "everyone",
+  "chorus",
+  "together",
+  "duet",
+]);
+const DUET_MALE_WORDS = new Set(["男", "男声", "男歌手", "男生", "男方", "他", "male", "boy", "man", "he"]);
+const DUET_FEMALE_WORDS = new Set(["女", "女声", "女歌手", "女生", "女方", "她", "female", "girl", "woman", "she"]);
+const DUET_ROLE_WORDS = [
+  "男歌手",
+  "女歌手",
+  "男声",
+  "女声",
+  "男生",
+  "女生",
+  "男方",
+  "女方",
+  "合唱",
+  "齐唱",
+  "全体",
+  "两人",
+  "二人",
+  "双人",
+  "一起",
+  "对唱",
+  "male",
+  "female",
+  "woman",
+  "girl",
+  "boy",
+  "man",
+  "chorus",
+  "everyone",
+  "together",
+  "both",
+  "duet",
+  "all",
+  "he",
+  "she",
+  "男",
+  "女",
+  "他",
+  "她",
+  "甲",
+  "乙",
+  "合",
+  "a",
+  "b",
+];
+const DUET_ROLE_PATTERN = DUET_ROLE_WORDS.slice()
+  .sort((a, b) => b.length - a.length)
+  .join("|");
+const DUET_LEADING_BRACKET_RE = new RegExp(
+  "^\\s*[\\(（\\[【]\\s*(" + DUET_ROLE_PATTERN + ")\\s*[\\)）\\]】]\\s*[:：\\-–—]?\\s*",
+  "i",
+);
+const DUET_LEADING_SEPARATOR_RE = new RegExp(
+  "^\\s*(" + DUET_ROLE_PATTERN + ")\\s*[:：\\-–—]\\s*",
+  "i",
+);
+const DUET_TRAILING_BRACKET_RE = new RegExp(
+  "\\s*[\\(（\\[【]\\s*(" + DUET_ROLE_PATTERN + ")\\s*[\\)）\\]】]\\s*$",
+  "i",
+);
+
+const duetRoleCategory = (word) => {
+  const value = String(word || "").trim().toLowerCase();
+  if (!value) return "";
+  if (DUET_CHORUS_WORDS.has(value)) return "chorus";
+  if (DUET_MALE_WORDS.has(value)) return "male";
+  if (DUET_FEMALE_WORDS.has(value)) return "female";
+  if (value === "甲" || value === "a") return "a";
+  if (value === "乙" || value === "b") return "b";
+  return "";
+};
+
+/**
+ * 解析歌词行首 / 行尾的角色标签（男：/ 女声：/（合）/ [A] / Male: …）。
+ * 只认“标签后带冒号或短横”或“括号包裹”的写法，避免把“男人的好”误判成角色。
+ */
+const parseLyricRoleTag = (text) => {
+  const source = String(text ?? "");
+  if (!source.trim()) return { text: source, role: "", label: "" };
+  let match = source.match(DUET_LEADING_BRACKET_RE);
+  if (!match) match = source.match(DUET_LEADING_SEPARATOR_RE);
+  if (match) {
+    const role = duetRoleCategory(match[1]);
+    if (role) {
+      const cleaned = source.slice(match[0].length).trim();
+      // 只有标签、没有歌词文本时(如单独一行的“男：”)标记为 standalone，由布局隐藏该行并作为段落标记。
+      return { text: cleaned, role, label: match[1], standalone: !cleaned };
+    }
+  }
+  const tail = source.match(DUET_TRAILING_BRACKET_RE);
+  if (tail) {
+    const role = duetRoleCategory(tail[1]);
+    if (role) {
+      const cleaned = source.slice(0, source.length - tail[0].length).trim();
+      return { text: cleaned, role, label: tail[1], standalone: !cleaned };
+    }
+  }
+  return { text: source, role: "", label: "", standalone: false };
+};
+
+/**
+ * 构建对唱歌词布局：至少出现两个不同单人角色才启用。
+ * 先出现的单人角色 → 左对齐（Apple Music 的第一位声部在左）；另一位 → 右对齐（第二位在右）；
+ * 合 / 合唱 → 居中；无标签的续行沿用最近一次单人角色的方向，首个角色之前则居中。
+ */
+const buildDuetLayout = (lines) => {
+  const list = Array.isArray(lines) ? lines : [];
+  const parsed = list.map((line) => parseLyricRoleTag(line?.text ?? ""));
+  const soloOrder = [];
+  for (const item of parsed) {
+    if (item.role && item.role !== "chorus" && !soloOrder.includes(item.role)) soloOrder.push(item.role);
+  }
+  if (soloOrder.length < 2) {
+    return {
+      duet: false,
+      lines: list.map((line) => ({
+        text: String(line?.text ?? ""),
+        alignment: "center",
+        role: "",
+        hidden: false,
+      })),
+    };
+  }
+  const sideOf = new Map();
+  sideOf.set(soloOrder[0], "left");
+  sideOf.set(soloOrder[1], "right");
+  let lastSide = "center";
+  const out = list.map((line, index) => {
+    const raw = String(line?.text ?? "");
+    const item = parsed[index];
+    if (item.role === "chorus") {
+      // 单独一行的“合：”是段落标记：后续无标签行也居中；行内 “合：歌词” 只影响本行。
+      if (item.standalone) lastSide = "center";
+      return { text: item.text, alignment: "center", role: "chorus", hidden: item.standalone };
+    }
+    if (item.role && sideOf.has(item.role)) {
+      lastSide = sideOf.get(item.role);
+      return { text: item.text, alignment: lastSide, role: item.role, hidden: item.standalone };
+    }
+    if (item.role) {
+      // 第三个及之后的单人角色：居中显示，但不改变上一位角色的左右延续。
+      return { text: item.text, alignment: "center", role: item.role, hidden: item.standalone };
+    }
+    return { text: raw, alignment: lastSide, role: "", hidden: false };
+  });
+  return { duet: true, lines: out, sides: { left: soloOrder[0], right: soloOrder[1] } };
+};
+
 /** 队列某一行在可视区是否完整可见（与“回到正在播放”按钮的显示条件一致）。 */
 const isQueueRowFullyVisible = (position, scrollTop, viewportHeight) => {
   if (!Number.isFinite(position) || position < 0) return false;
@@ -533,21 +721,15 @@ function normalizePrefs(saved) {
   if (typeof saved.lyricsFontFamily === "string" && LYRICS_FONT_FAMILY_IDS.includes(saved.lyricsFontFamily)) {
     out.lyricsFontFamily = saved.lyricsFontFamily;
   }
-  if (
-    saved.lyricsFontWeight !== undefined &&
-    LYRICS_FONT_WEIGHT_OPTIONS.some((option) => option.value === Number(saved.lyricsFontWeight))
-  ) {
-    out.lyricsFontWeight = Number(saved.lyricsFontWeight);
+  if (saved.lyricsFontWeight !== undefined && Number.isFinite(Number(saved.lyricsFontWeight))) {
+    // 旧版四档（400/500/600/700）在系统字体下实际只有常规/加粗两种视觉：
+    // 500 落到 400、600 落到 700；这里把旧值直接收敛到两项。
+    out.lyricsFontWeight = Number(saved.lyricsFontWeight) >= 600 ? 700 : 400;
   }
-  if (saved.lyricsTextAlign === "left" || saved.lyricsTextAlign === "center") {
+  if (saved.lyricsTextAlign === "left" || saved.lyricsTextAlign === "center" || saved.lyricsTextAlign === "right") {
     out.lyricsTextAlign = saved.lyricsTextAlign;
   }
-  if (typeof saved.lyricsTextShadow === "boolean") out.lyricsTextShadow = saved.lyricsTextShadow;
-  if (typeof saved.lyricsTextStroke === "boolean") out.lyricsTextStroke = saved.lyricsTextStroke;
   out.lyricOffsets = normalizeLyricOffsets(saved.lyricOffsets);
-  if (saved.lyricsPanelOpacity !== undefined && Number.isFinite(Number(saved.lyricsPanelOpacity))) {
-    out.lyricsPanelOpacity = clamp(Math.round(Number(saved.lyricsPanelOpacity)), 0, 100);
-  }
   if (saved.lyricsPanelBlur !== undefined && Number.isFinite(Number(saved.lyricsPanelBlur))) {
     out.lyricsPanelBlur = clamp(Math.round(Number(saved.lyricsPanelBlur)), 0, 24);
   }
@@ -562,7 +744,7 @@ function normalizePrefs(saved) {
   }
   if (typeof saved.detached === "boolean") out.detached = saved.detached;
   out.floatBounds = sanitizeFloatBounds(saved.floatBounds);
-  if (typeof saved.floatEdge === "string") out.floatEdge = saved.floatEdge.slice(0, 40);
+  out.floatEdge = normalizeFloatEdge(saved.floatEdge);
   if (typeof saved.floatAlwaysOnTop === "boolean") out.floatAlwaysOnTop = saved.floatAlwaysOnTop;
   if (saved.floatOpacity !== undefined && Number.isFinite(Number(saved.floatOpacity))) {
     out.floatOpacity = clamp(Math.round(Number(saved.floatOpacity)), 40, 100);
@@ -570,8 +752,8 @@ function normalizePrefs(saved) {
   if (saved.floatRadius !== undefined && Number.isFinite(Number(saved.floatRadius))) {
     out.floatRadius = clamp(Math.round(Number(saved.floatRadius)), 0, 24);
   }
-  if (typeof saved.floatShadow === "boolean") out.floatShadow = saved.floatShadow;
   if (typeof saved.floatMini === "boolean") out.floatMini = saved.floatMini;
+  if (typeof saved.floatCollapsed === "boolean") out.floatCollapsed = saved.floatCollapsed;
   return out;
 }
 
@@ -754,6 +936,25 @@ const ICONS = {
       ["path", { d: "m20 4.5-6.6 6.6" }],
     ],
   },
+  // 收为窄条：左右两侧箭头向中间收拢（与“停靠回主界面”的单向箭头 + 停靠栏明显区分）。
+  railCollapse: {
+    fill: false,
+    nodes: [
+      ["path", { d: "M4 12h6" }],
+      ["path", { d: "m7 9 3 3-3 3" }],
+      ["path", { d: "M20 12h-6" }],
+      ["path", { d: "m17 9-3 3 3 3" }],
+    ],
+  },
+  // 停靠回主界面右侧：右侧竖条 + 指向停靠栏的箭头。
+  dockRight: {
+    fill: false,
+    nodes: [
+      ["path", { d: "M20 4.5v15" }],
+      ["path", { d: "M4 12h11.5" }],
+      ["path", { d: "m11.5 7.8 4.2 4.2-4.2 4.2" }],
+    ],
+  },
 };
 
 const PLAY_MODES = [
@@ -785,6 +986,11 @@ function createSidebarUI(env) {
   } = vue;
 
   const openLyricsPage = typeof env.openLyricsPage === "function" ? env.openLyricsPage : () => {};
+  // 独立窗口专用：贴边收窄条状态（windowMode 下由 window.js 持有并控制真实窗口宽度）。
+  const windowCollapsedRef = env.windowCollapsed || null;
+  const windowEdgeRef = env.windowEdge || null;
+  const setWindowCollapsed =
+    typeof env.setWindowCollapsed === "function" ? env.setWindowCollapsed : () => {};
   const readCurrentTrack = () => ctx.player.currentTrack?.value ?? null;
 
   const renderIcon = (name, size = 20, strokeWidth = 1.8) => {
@@ -1063,6 +1269,62 @@ function createSidebarUI(env) {
       let browseTimer = 0;
       let programmaticUntil = 0;
       let resizeObserver = null;
+      let wheelAnimFrame = 0;
+      let wheelTarget = 0;
+      let wheelAnimLast = 0;
+
+      const requestFrame = (cb) =>
+        typeof requestAnimationFrame === "function"
+          ? requestAnimationFrame(cb)
+          : setTimeout(() => cb(Date.now()), 16);
+      const cancelFrame = (id) => {
+        if (!id) return;
+        try {
+          cancelAnimationFrame(id);
+        } catch {
+          /* ignore */
+        }
+        try {
+          clearTimeout(id);
+        } catch {
+          /* ignore */
+        }
+      };
+      const stopWheelAnimation = () => {
+        cancelFrame(wheelAnimFrame);
+        wheelAnimFrame = 0;
+        wheelAnimLast = 0;
+        wheelTarget = viewportEl.value?.scrollTop ?? 0;
+      };
+      const stepWheelAnimation = (now) => {
+        wheelAnimFrame = 0;
+        const el = viewportEl.value;
+        if (!el) return;
+        const max = Math.max(0, el.scrollHeight - el.clientHeight);
+        const target = clamp(wheelTarget, 0, max);
+        const current = el.scrollTop;
+        const diff = target - current;
+        if (Math.abs(diff) < 0.4) {
+          if (target !== current) el.scrollTop = target;
+          wheelAnimLast = 0;
+          wheelTarget = target;
+          return;
+        }
+        const dt = wheelAnimLast ? clamp(now - wheelAnimLast, 1, 48) : 16;
+        wheelAnimLast = now;
+        const next = computeWheelScrollStep(current, target, dt);
+        el.scrollTop = Math.abs(target - next) < 0.4 ? target : next;
+        if (el.scrollTop !== target) {
+          wheelAnimFrame = requestFrame(stepWheelAnimation);
+        } else {
+          wheelAnimLast = 0;
+        }
+      };
+      const startWheelAnimation = () => {
+        if (wheelAnimFrame) return;
+        wheelAnimLast = 0;
+        wheelAnimFrame = requestFrame(stepWheelAnimation);
+      };
 
       const hasLines = computed(() => lines.value.length > 0);
       const rowHeight = computed(() =>
@@ -1070,6 +1332,9 @@ function createSidebarUI(env) {
       );
       const isVirtualPanel = computed(() => isPanel && lines.value.length > VIRTUALIZE_AFTER);
       const lyricContentKey = computed(() => `${trackKey.value}\u0003${lyricLinesSignature(lines.value)}`);
+      // 只有完整歌词面板启用对唱分列；三行小歌词与折叠窄条保持原文与居中。
+      const duetLayout = computed(() => (isPanel ? buildDuetLayout(lines.value) : null));
+      const duetActive = computed(() => Boolean(duetLayout.value && duetLayout.value.duet));
 
       const lineLayout = computed(() => {
         const list = lines.value;
@@ -1079,14 +1344,24 @@ function createSidebarUI(env) {
         let top = 0;
         for (let index = 0; index < count; index += 1) {
           tops[index] = top;
-          let height = Number(measuredHeights[index]);
-          if (!(height > 0)) {
+          const duetLine = duetActive.value ? duetLayout.value.lines[index] : null;
+          // 单独成行的角色标记（“男：”“合：”）不参与显示，高度记 0，保持原索引与时间轴对齐。
+          let height = 0;
+          if (!(duetLine && duetLine.hidden)) {
+            height = Number(measuredHeights[index]);
+          }
+          if (!(duetLine && duetLine.hidden) && !(height > 0)) {
+            const baseWidth = Math.max(80, viewportWidth.value - 8);
+            const availableWidth =
+              duetLine && (duetLine.alignment === "left" || duetLine.alignment === "right")
+                ? Math.max(80, baseWidth * DUET_SIDE_WIDTH_RATIO)
+                : baseWidth;
             height = estimateLyricRowHeight(list[index], {
               fontSize: Number(settings.lyricsFontSize) || 13,
               lineHeight: Number(settings.lyricsLineHeight) || 2,
               translation: isPanel && settings.lyricsTranslation,
               romanization: isPanel && settings.lyricsRomanization,
-              width: Math.max(80, viewportWidth.value - 8),
+              width: availableWidth,
             });
           }
           heights[index] = height;
@@ -1162,6 +1437,7 @@ function createSidebarUI(env) {
         if (!isPanel) return;
         const el = viewportEl.value;
         if (!el) return;
+        stopWheelAnimation();
         const count = lines.value.length;
         if (!count) return;
         const targetIndex = index < 0 ? 0 : Math.min(index, count - 1);
@@ -1271,6 +1547,7 @@ function createSidebarUI(env) {
       );
 
       watch(lyricContentKey, () => {
+        stopWheelAnimation();
         resetMeasuredHeights();
         scrollTop.value = 0;
         void nextTick(() => {
@@ -1284,6 +1561,7 @@ function createSidebarUI(env) {
       });
 
       watch(isVirtualPanel, (isVirtual) => {
+        stopWheelAnimation();
         resetMeasuredHeights();
         void nextTick(() => {
           if (!isPanel) return;
@@ -1304,8 +1582,6 @@ function createSidebarUI(env) {
           settings.lyricsFontFamily,
           settings.lyricsFontWeight,
           settings.lyricsTextAlign,
-          settings.lyricsTextShadow,
-          settings.lyricsTextStroke,
           settings.lyricsTranslation,
           settings.lyricsRomanization,
         ],
@@ -1340,6 +1616,7 @@ function createSidebarUI(env) {
 
       onBeforeUnmount(() => {
         clearBrowseTimer();
+        stopWheelAnimation();
         if (resizeObserver) {
           resizeObserver.disconnect();
           resizeObserver = null;
@@ -1356,8 +1633,13 @@ function createSidebarUI(env) {
         let delta = Number(event.deltaY) || 0;
         if (event.deltaMode === 1) delta *= rowHeight.value;
         else if (event.deltaMode === 2) delta *= el.clientHeight;
-        el.scrollTop += delta;
+        if (!delta) return;
+        const max = Math.max(0, el.scrollHeight - el.clientHeight);
+        // 累积滚轮目标并用 rAF 缓动逼近：连续滚轮会叠加成顺滑的滑动，而不是每次瞬时跳一行。
+        const base = wheelAnimFrame ? wheelTarget : el.scrollTop;
+        wheelTarget = clamp(base + delta, 0, max);
         markBrowsing();
+        startWheelAnimation();
       };
 
       const onScroll = (event) => {
@@ -1470,7 +1752,10 @@ function createSidebarUI(env) {
 
         const lineNodes = indexes.map((index) => {
           const line = lines.value[index];
-          const text = String(line?.text ?? "").trim() || " ";
+          const duetLine = isPanel && duetActive.value ? duetLayout.value.lines[index] : null;
+          if (duetLine && duetLine.hidden) return null;
+          const duetRole = duetLine ? duetLine.alignment : "";
+          const text = String((duetLine ? duetLine.text : line?.text) ?? "").trim() || " ";
           const time = Number(line?.time);
           const active = index === current;
           const keyboard = keyboardActive.value && keyboardIndex.value === index;
@@ -1497,6 +1782,7 @@ function createSidebarUI(env) {
                 keyboard && "is-keyboard",
                 translation && "has-translation",
                 romanization && "has-romanization",
+                duetRole && `is-duet-${duetRole}`,
               ),
               "data-ers-lyric-index": index,
               "data-ers-lyric-time": timeLabel,
@@ -1542,6 +1828,7 @@ function createSidebarUI(env) {
               ? "完整歌词，滚轮浏览，方向键选择，回车跳转到该句"
               : "歌词，点击展开下方完整歌词面板",
             onWheel: isPanel ? onWheel : undefined,
+            onPointerdown: isPanel ? stopWheelAnimation : undefined,
             onScroll: isPanel ? onScroll : undefined,
             onKeydown: isPanel ? onViewportKeydown : undefined,
             onFocus: () => {
@@ -1614,7 +1901,7 @@ function createSidebarUI(env) {
           return h(
             "section",
             {
-              class: "ers-queue ers-lyrics-panel",
+            class: classNames("ers-queue ers-lyrics-panel", duetActive.value && "is-duet"),
               "data-ers-lyrics-panel": "true",
               "aria-label": "歌词面板",
               onPointerenter: onPanelPointerMove,
@@ -2068,9 +2355,10 @@ function createSidebarUI(env) {
         const modeLabel = `播放模式：${playMode.value.label}`;
         const tip = tipRatio.value;
         const tipPercent = tip === null ? 0 : tip * 100;
-        // 打开下方完整歌词面板后，顶部三行小歌词保留在 DOM 里但收起到 0 高度（见 .ers-strip-wrap.is-collapsed），
-        // 这样信息区高度可以随它一起平滑过渡。
-        const showLyrics = settings.lyricsVisible && !props.lyricsAutoHidden;
+        // 关闭“显示歌词”、空间不足自动隐藏，或打开下方完整歌词面板时，
+        // 顶部三行小歌词保留在 DOM 里但收起到 0 高度（见 .ers-strip-wrap.is-collapsed），
+        // 信息区随之收紧、下方面板自动上浮；重新显示时再平滑展开。
+        const stripCollapsed = props.lyricsPanelOpen || !settings.lyricsVisible || props.lyricsAutoHidden;
 
         return h("section", { class: "ers-now", "aria-label": "正在播放" }, [
           /* 封面：点击切换下方歌词 / 播放列表 */
@@ -2126,18 +2414,16 @@ function createSidebarUI(env) {
             h("div", { class: "ers-artist", title: artist.value }, artist.value),
           ]),
 
-          /* 三行歌词窗口：歌词视图下平滑收起（仍保留 DOM，inert/aria-hidden 不参与交互） */
-          showLyrics
-            ? h(
-                "div",
-                {
-                  class: classNames("ers-strip-wrap", props.lyricsPanelOpen && "is-collapsed"),
-                  "aria-hidden": props.lyricsPanelOpen ? "true" : undefined,
-                  inert: props.lyricsPanelOpen,
-                },
-                [h(LyricsWindow, { variant: "strip" })],
-              )
-            : null,
+          /* 三行歌词窗口：收起时仍保留 DOM（inert/aria-hidden 不参与交互），供高度与透明度过渡 */
+          h(
+            "div",
+            {
+              class: classNames("ers-strip-wrap", stripCollapsed && "is-collapsed"),
+              "aria-hidden": stripCollapsed ? "true" : undefined,
+              inert: stripCollapsed,
+            },
+            [h(LyricsWindow, { variant: "strip" })],
+          ),
 
           /* 进度 */
           h("div", { class: "ers-progress-block" }, [
@@ -3678,6 +3964,8 @@ function createSidebarUI(env) {
       const rootHeight = ref(0);
       // 歌词视图下收起小歌词后的信息区高度（px），用于高度过渡动画。
       const compactNowHeight = ref(0);
+      // 三行小歌词（含翻译 / 罗马音与自身外边距）需要的高度，用于按实际空间判断是否自动隐藏。
+      const stripNeedHeight = ref(0);
       const layoutReady = ref(false);
       const railCoverFailed = ref(false);
       const railCoverFallback = ref(false);
@@ -3703,10 +3991,19 @@ function createSidebarUI(env) {
         let stripBlock = 0;
         if (wrap) {
           const cs = getComputedStyle(wrap);
+          // 收起时外层 wrap 的 scrollHeight 为 0，但内层 .ers-lyrics 的 scrollHeight 仍是三行小歌词
+          //（含翻译 / 罗马音）的实际高度；间距取样式里的 --ers-strip-gap（收起时 margin 为 0）。
+          const stripInner = wrap.querySelector(".ers-lyrics");
+          const stripGap = parseFloat(cs.getPropertyValue("--ers-strip-gap")) || 0;
+          stripNeedHeight.value = Math.round(
+            (stripInner ? stripInner.scrollHeight : wrap.scrollHeight) + stripGap,
+          );
           stripBlock =
             wrap.getBoundingClientRect().height +
             (parseFloat(cs.marginTop) || 0) +
             (parseFloat(cs.marginBottom) || 0);
+        } else {
+          stripNeedHeight.value = 0;
         }
         const height = Math.round(
           actions.getBoundingClientRect().bottom - now.getBoundingClientRect().top - stripBlock,
@@ -3749,12 +4046,9 @@ function createSidebarUI(env) {
         }
       });
 
-      // 播放列表视图信息区固定为侧栏的一半；歌词视图则收紧到内容高度（见 compactNowHeight）。
+      // 播放列表视图信息区固定为侧栏的一半；歌词视图、关闭小歌词或小歌词被自动隐藏时，
+      // 信息区收紧到内容高度（见 compactNowHeight），下方面板随之上浮。
       const baseNowHeight = computed(() => (rootHeight.value > 0 ? Math.round(rootHeight.value * 0.5) : 0));
-      const nowHeight = computed(() => {
-        if (viewState.panel === "lyrics" && compactNowHeight.value > 0) return compactNowHeight.value;
-        return baseNowHeight.value;
-      });
       const lyricRowHeight = computed(() =>
         Math.max(16, Math.round(Number(settings.lyricsFontSize) * Number(settings.lyricsLineHeight))),
       );
@@ -3770,13 +4064,36 @@ function createSidebarUI(env) {
           (settings.lyricsRomanization && hasAnyRomanization.value ? 1 : 0),
       );
       const hasVisibleLyricSubs = computed(() => Boolean(settings.lyricsVisible) && lyricSubCount.value > 0);
-      // 维持 2.2 的自动隐藏阈值；有翻译 / 罗马音时通过紧凑间距来保证 50% 分界仍能完整显示。
       const squeezed = computed(() => rootHeight.value > 0 && baseNowHeight.value < 480);
       const tiny = computed(() => rootHeight.value > 0 && baseNowHeight.value < 300);
-      const lyricsAutoHidden = computed(
-        () =>
-          rootHeight.value > 0 &&
-          baseNowHeight.value < LYRICS_AUTO_HIDE_BELOW + (lyricSubCount.value > 1 ? 18 : 0),
+      // 按实测空间自动隐藏：收起状态的信息区高度 + 三行小歌词实际高度 > 当前 50% 可用高度时隐藏。
+      // 这样独立窗口去掉标题条后能在默认尺寸下显示三行小歌词，而空间不足时仍会自动收起并上浮。
+      const lyricsAutoHidden = computed(() => {
+        if (rootHeight.value <= 0 || compactNowHeight.value <= 0) return false;
+        return baseNowHeight.value < compactNowHeight.value + stripNeedHeight.value;
+      });
+      const compactNow = computed(
+        () => viewState.panel === "lyrics" || !settings.lyricsVisible || lyricsAutoHidden.value,
+      );
+      const nowHeight = computed(() => {
+        if (compactNow.value && compactNowHeight.value > 0) return compactNowHeight.value;
+        return baseNowHeight.value;
+      });
+      watch(
+        () => [
+          settings.lyricsVisible,
+          lyricsAutoHidden.value,
+          rootHeight.value,
+          settings.lyricsFontSize,
+          settings.lyricsLineHeight,
+          settings.lyricsTranslation,
+          settings.lyricsRomanization,
+          lyricSubCount.value,
+          lines.value,
+        ],
+        () => {
+          void nextTick(() => measureCompactNowHeight());
+        },
       );
       const subsCompact = computed(
         () => hasVisibleLyricSubs.value && rootHeight.value > 0 && baseNowHeight.value < 430,
@@ -3812,9 +4129,17 @@ function createSidebarUI(env) {
       };
 
       const collapse = () => {
+        if (windowMode) {
+          setWindowCollapsed(true);
+          return;
+        }
         settings.collapsed = true;
       };
       const expand = () => {
+        if (windowMode) {
+          setWindowCollapsed(false);
+          return;
+        }
         settings.collapsed = false;
       };
       const detach = () => {
@@ -3822,18 +4147,17 @@ function createSidebarUI(env) {
       };
 
       return () => {
-        const collapsed = !windowMode && Boolean(settings.collapsed);
+        const collapsed = windowMode ? Boolean(windowCollapsedRef?.value) : Boolean(settings.collapsed);
         const rootClass = classNames(
           "ers-root",
           collapsed ? "ers-collapsed" : "ers-expanded",
           windowMode && "ers-in-window",
           windowMode && settings.floatMini && "ers-window-mini",
           layoutReady.value && "ers-layout-ready",
+          compactNow.value && "is-now-compact",
           squeezed.value && "is-now-squeezed",
           tiny.value && "is-now-tiny",
           subsCompact.value && "ers-subs-compact",
-          settings.lyricsTextShadow && "ers-lyric-shadow",
-          settings.lyricsTextStroke && "ers-lyric-stroke",
         );
         const rootStyle = {
           "--ers-now-h": `${nowHeight.value}px`,
@@ -3842,9 +4166,13 @@ function createSidebarUI(env) {
           "--ers-lyric-row-h": `${lyricRowHeight.value}px`,
           "--ers-lyric-lh": String(Number(settings.lyricsLineHeight) || 2),
           "--ers-lyric-font": lyricFontStack(settings.lyricsFontFamily),
-          "--ers-lyric-weight": String(Number(settings.lyricsFontWeight) || 500),
-          "--ers-lyric-align": settings.lyricsTextAlign === "left" ? "left" : "center",
-          "--ers-lyrics-panel-opacity": String(Number(settings.lyricsPanelOpacity) / 100),
+          "--ers-lyric-weight": String(Number(settings.lyricsFontWeight) >= 600 ? 700 : 400),
+          "--ers-lyric-align":
+            settings.lyricsTextAlign === "left"
+              ? "left"
+              : settings.lyricsTextAlign === "right"
+                ? "right"
+                : "center",
           "--ers-lyrics-panel-blur": `${settings.lyricsPanelBlur}px`,
           "--ers-bg-alpha": String(Number(settings.themeBackgroundOpacity) / 100),
         };
@@ -3854,9 +4182,7 @@ function createSidebarUI(env) {
           rootStyle["--ers-on-accent"] = contrastTextFor(themeAccentColor.value);
         }
 
-        const rail = windowMode
-          ? null
-          : h(
+        const railNode = h(
               "div",
               {
                 class: "ers-rail",
@@ -3870,12 +4196,18 @@ function createSidebarUI(env) {
                   {
                     type: "button",
                     class: "ers-rail-expand",
-                    title: "展开右侧播放栏",
-                    "aria-label": "展开右侧播放栏",
+                    title: windowMode ? "展开独立窗口" : "展开右侧播放栏",
+                    "aria-label": windowMode ? "展开独立窗口" : "展开右侧播放栏",
                     "data-ers-action": "expand",
                     onClick: expand,
                   },
-                  [renderIcon("chevronsLeft", 18, 2)],
+                  [
+                    renderIcon(
+                      windowMode && windowEdgeRef?.value === "left" ? "chevronsRight" : "chevronsLeft",
+                      18,
+                      2,
+                    ),
+                  ],
                 ),
                 h(
                   "button",
@@ -3973,6 +4305,8 @@ function createSidebarUI(env) {
                   : null,
               ],
             );
+        // 主侧栏始终保留 inert 的窄条节点；独立窗口只在收为窄条时渲染它，展开时不占节点。
+        const rail = windowMode && !collapsed ? null : railNode;
 
         const panel = h(
           "div",
@@ -4272,8 +4606,8 @@ export function activate(ctx) {
     }
   }
 
-  function writeBridge() {
-    if (disposed || !settings.detached) return;
+  function writeBridge(force = false) {
+    if (disposed || (!settings.detached && !force)) return;
     bridgeSeq += 1;
     refreshBridgeQueue();
     writeWindowQueueSnapshot();
@@ -4300,6 +4634,9 @@ export function activate(ctx) {
     }
     if (data.type === "dock") {
       settings.detached = false;
+      // 停靠握手：主窗口已恢复侧栏，这里强制写一份最终桥快照（prefs.detached = false）
+      // 作为确认；独立窗口收到后才隐藏自己。
+      writeBridge(true);
       return;
     }
     if (data.type === "prefs" && data.prefs && typeof data.prefs === "object") {
@@ -4318,10 +4655,7 @@ export function activate(ctx) {
         "lyricsFontFamily",
         "lyricsFontWeight",
         "lyricsTextAlign",
-        "lyricsTextShadow",
-        "lyricsTextStroke",
         "lyricOffsets",
-        "lyricsPanelOpacity",
         "lyricsPanelBlur",
         "coverBackdropBlur",
         "panelView",
@@ -4331,8 +4665,8 @@ export function activate(ctx) {
         "floatAlwaysOnTop",
         "floatOpacity",
         "floatRadius",
-        "floatShadow",
         "floatMini",
+        "floatCollapsed",
       ];
       for (const key of keys) {
         if (settings[key] !== merged[key]) settings[key] = merged[key];
@@ -4343,7 +4677,7 @@ export function activate(ctx) {
       const bounds = sanitizeFloatBounds(data.bounds);
       if (!bounds) return;
       settings.floatBounds = bounds;
-      if (typeof data.edge === "string") settings.floatEdge = data.edge.slice(0, 40);
+      if (typeof data.edge === "string") settings.floatEdge = normalizeFloatEdge(data.edge);
       scheduleSave();
       return;
     }
@@ -4426,6 +4760,24 @@ export function activate(ctx) {
     mailboxBusy = false;
   }
 
+  // 主窗口被遮挡或最小化时浏览器会暂停/节流后台定时器；恢复可见或重新获得焦点时
+  // 立即处理一次消息邮箱，避免独立窗口的停靠等请求被拖延。
+  const onMainWindowActive = () => {
+    if (disposed || !settings.detached) return;
+    try {
+      if (document.visibilityState === "hidden") return;
+    } catch {
+      /* ignore */
+    }
+    void drainWindowMailbox();
+  };
+  try {
+    document.addEventListener("visibilitychange", onMainWindowActive);
+    window.addEventListener("focus", onMainWindowActive);
+  } catch {
+    /* ignore */
+  }
+
   /* ------------------------------------------------------------------ */
   /* 独立窗口：EchoMusic 公开的 ctx.windows API                           */
   /* ------------------------------------------------------------------ */
@@ -4459,11 +4811,44 @@ export function activate(ctx) {
     });
   }
 
+  const rawFloatBounds = (value) => {
+    if (!value || typeof value !== "object") return null;
+    const x = Number(value.x);
+    const y = Number(value.y);
+    const width = Number(value.width);
+    const height = Number(value.height);
+    if (![x, y, width, height].every((number) => Number.isFinite(number))) return null;
+    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  };
+
   async function showFloatWindow() {
     if (!ctx.windows || typeof ctx.windows.show !== "function") {
       throw new Error("当前 EchoMusic 版本不支持独立窗口（ctx.windows.show 不存在）");
     }
-    const bounds = sanitizeFloatBounds(settings.floatBounds) || defaultFloatBounds();
+    const saved = sanitizeFloatBounds(settings.floatBounds) || defaultFloatBounds();
+    const edge = normalizeFloatEdge(settings.floatEdge);
+    const snappedSide = edge === "left" || edge === "right";
+    const collapsed = Boolean(settings.floatCollapsed) && snappedSide;
+    const width = collapsed ? FLOAT_COLLAPSED_WIDTH : saved.width;
+    const x = collapsed
+      ? edge === "left"
+        ? saved.x
+        : saved.x + saved.width - width
+      : saved.x;
+    let y = saved.y;
+    let height = saved.height;
+    if (snappedSide) {
+      // 贴边是“满工作区高度的侧边栏”：先用主窗口所在屏幕的工作区高度打开，窗口加载后再按自身所在屏幕校正。
+      // x 继续使用已保存的贴边位置，避免把多显示器上的窗口搬回主显示器。
+      const mainScreen = window.screen;
+      const availTop = Number.isFinite(Number(mainScreen?.availTop)) ? Number(mainScreen.availTop) : 0;
+      const availHeight = Number(mainScreen?.availHeight) || 0;
+      if (availHeight > 0) {
+        y = availTop;
+        height = clamp(availHeight, FLOAT_MIN_HEIGHT, FLOAT_MAX_HEIGHT);
+      }
+    }
+    const bounds = { ...saved, x, y, width, height };
     const options = {
       x: bounds.x,
       y: bounds.y,
@@ -4476,7 +4861,7 @@ export function activate(ctx) {
     if (result && result.ok === false) throw new Error(result.error || "打开独立窗口失败");
     // 实测 Windows 上新建这个透明无边框窗口时，首次 getBounds 会比请求宽度大 8px；
     // 对已存在的窗口再 show 一次走 setBounds，可精确回到保存的尺寸，避免每次重启“长胖”。
-    const actual = sanitizeFloatBounds(result && result.bounds);
+    const actual = rawFloatBounds(result && result.bounds);
     if (
       actual &&
       (Math.abs(actual.width - bounds.width) > 1 ||
@@ -4489,9 +4874,16 @@ export function activate(ctx) {
       else result = await ctx.windows.getBounds?.(FLOAT_WINDOW_ID) ?? result;
     }
     lastShownAt = Date.now();
-    const settled = sanitizeFloatBounds(result && result.bounds) || actual;
-    if (settled) {
-      settings.floatBounds = settled;
+    const settledRaw = rawFloatBounds(result && result.bounds) || actual;
+    if (settledRaw) {
+      if (snappedSide) {
+        // 贴边时真实窗口是满高侧边栏；floatBounds 始终保留未贴边恢复几何（展开宽度 / 未贴边 y 与高度）。
+        // 不能把满高写回，否则离开边缘或重启后回不到用户原来的窗口大小。
+        settings.floatBounds = { ...saved };
+      } else {
+        const settled = sanitizeFloatBounds(settledRaw);
+        if (settled) settings.floatBounds = settled;
+      }
       scheduleSave();
     }
   }
@@ -4636,10 +5028,12 @@ export function activate(ctx) {
         const detached = settings.detached;
         const floatBounds = settings.floatBounds ? { ...settings.floatBounds } : null;
         const floatEdge = settings.floatEdge;
+        const floatCollapsed = Boolean(settings.floatCollapsed);
         const defaults = normalizePrefs(null);
         defaults.detached = detached;
         defaults.floatBounds = floatBounds;
         defaults.floatEdge = floatEdge;
+        defaults.floatCollapsed = floatCollapsed;
         Object.assign(settings, defaults);
         searchQuery.value = "";
         resetNotice.value = true;
@@ -4960,7 +5354,7 @@ export function activate(ctx) {
           },
           presetChoice({
             label: "歌词字重",
-            description: "调整歌词文字粗细，常规、中等、半粗或加粗；当前句与其它歌词保持一致字重",
+            description: "调整歌词文字粗细：常规或加粗；当前句与其它歌词保持一致字重",
             key: "lyricsFontWeight",
             options: LYRICS_FONT_WEIGHT_OPTIONS,
             current: settings.lyricsFontWeight,
@@ -4970,7 +5364,7 @@ export function activate(ctx) {
           }),
           presetChoice({
             label: "歌词对齐",
-            description: "歌词在面板和三行小歌词中的对齐方式：居中或左对齐",
+            description: "歌词在面板和三行小歌词中的对齐方式：居中、左对齐或右对齐",
             key: "lyricsTextAlign",
             options: LYRICS_TEXT_ALIGN_OPTIONS,
             current: settings.lyricsTextAlign,
@@ -4978,16 +5372,6 @@ export function activate(ctx) {
               settings.lyricsTextAlign = value;
             },
           }),
-          toggleRow(
-            "歌词文字阴影",
-            "为歌词叠加柔和阴影，在透明背景、关闭毛玻璃或复杂封面上更易读",
-            "lyricsTextShadow",
-          ),
-          toggleRow(
-            "歌词文字描边",
-            "为歌词添加细描边，适合歌词面板完全透明、关闭背景模糊时使用",
-            "lyricsTextStroke",
-          ),
           {
             text: "歌词偏移校准 每首歌独立 按歌曲记忆 默认隐藏 悬停显示 lyricOffsets -0.5s -0.1s 归零 +0.1s +0.5s",
             node: h("div", { class: "ers-setting-block", "data-ers-setting-row": "lyricOffsets" }, [
@@ -5002,17 +5386,8 @@ export function activate(ctx) {
             ]),
           },
           rangeRow(
-            "歌词面板不透明度",
-            "完整歌词面板的背景不透明度，0% 完全透明（默认）、100% 不透明",
-            "lyricsPanelOpacity",
-            0,
-            100,
-            1,
-            (value) => `${value}%`,
-          ),
-          rangeRow(
             "歌词面板毛玻璃",
-            "完整歌词面板的 backdrop blur 强度，0–24px；需要面板不是完全透明才明显",
+            "完整歌词面板的 backdrop blur 强度，0–24px；面板背景始终透明",
             "lyricsPanelBlur",
             0,
             24,
@@ -5043,10 +5418,10 @@ export function activate(ctx) {
         const windowItems = [
           toggleRow(
             "分离为独立窗口",
-            "主界面回收侧栏宽度；窗口可拖动、吸附屏幕边缘、缩放并可停靠回右侧",
+            "主界面回收侧栏宽度；窗口可拖动（标题 / 空白区域均可）、左右贴边后成为满工作区高度的侧边栏并可收为窄条、可缩放并可停靠回右侧",
             "detached",
           ),
-          toggleRow("独立窗口置顶", "让独立窗口始终显示在其它窗口上方", "floatAlwaysOnTop"),
+          toggleRow("独立窗口置顶", "让独立窗口始终显示在其它窗口上方（只影响独立窗口，不影响主窗口）", "floatAlwaysOnTop"),
           rangeRow(
             "窗口透明度",
             "控制独立窗口面板背景的透明程度，40%–100%，默认 100%",
@@ -5065,7 +5440,6 @@ export function activate(ctx) {
             1,
             (value) => `${value}px`,
           ),
-          toggleRow("窗口阴影", "关闭后去掉独立窗口的外阴影", "floatShadow"),
           toggleRow(
             "迷你模式",
             "独立窗口只显示正在播放信息（封面、歌名、进度与播放控制），隐藏队列和快捷操作",
@@ -5270,6 +5644,12 @@ export function activate(ctx) {
     stopWindowWatch();
     stopMailboxTimer();
     window.removeEventListener("beforeunload", onBeforeUnload);
+    try {
+      document.removeEventListener("visibilitychange", onMainWindowActive);
+      window.removeEventListener("focus", onMainWindowActive);
+    } catch {
+      /* ignore */
+    }
     safeDispose(stopDetachedWatch);
     safeDispose(stopTopWatch);
     safeDispose(stopSettingsWatch);

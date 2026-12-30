@@ -13,6 +13,15 @@ import {
   WINDOW_MAILBOX_KEY,
   WINDOW_QUEUE_KEY,
   normalizePrefs,
+  normalizeFloatEdge,
+  sanitizeFloatBounds,
+  FLOAT_COLLAPSED_WIDTH,
+  FLOAT_MAX_HEIGHT,
+  FLOAT_MAX_WIDTH,
+  FLOAT_MIN_HEIGHT,
+  FLOAT_MIN_WIDTH,
+  FLOAT_DEFAULT_WIDTH,
+  FLOAT_DEFAULT_HEIGHT,
   clamp,
   songIdOf,
   createSidebarUI,
@@ -330,8 +339,16 @@ export async function activateWindow(ctx) {
   };
 
   const postToMain = (message) => {
+    // settings 是 Vue reactive：嵌套的 floatBounds / lyricOffsets 是 Proxy，直接走 IPC 结构化克隆会失败。
+    // 统一做一次 JSON 快照，保证写到邮箱里的都是可克隆的纯数据。
+    let payload;
+    try {
+      payload = JSON.parse(JSON.stringify({ from: "window", ...message }));
+    } catch {
+      payload = { from: "window", ...message };
+    }
     // id 放最后，避免消息自带的字段（如 songId）覆盖掉邮箱消息序号
-    outbox.push({ from: "window", ...message, id: nextMailboxId() });
+    outbox.push({ ...payload, id: nextMailboxId() });
     if (outbox.length > 80) outbox.splice(0, outbox.length - 80);
     const items = outbox.slice();
     mailboxWrite = mailboxWrite
@@ -461,9 +478,10 @@ export async function activateWindow(ctx) {
 
   let stopped = false;
   let pollTimer = 0;
-  let tickTimer = 0;
-  let settleTimer = 0;
-  let edgeTimer = 0;
+let tickTimer = 0;
+let settleTimer = 0;
+let edgeTimer = 0;
+let startupFitTimer = 0;
 
   try {
     const first = await window.electron.miniPlayer.getSnapshot();
@@ -479,9 +497,109 @@ export async function activateWindow(ctx) {
     console.warn("[echo-right-sidebar] 独立窗口读取设置失败", error);
   }
 
-  let currentEdge = typeof settings.floatEdge === "string" ? settings.floatEdge : "";
+  const hasHorizontalEdge = (edge) => edge === "left" || edge === "right";
+  const toWindowBounds = (value) => {
+    if (!value || typeof value !== "object") return null;
+    const x = Number(value.x);
+    const y = Number(value.y);
+    const width = Number(value.width);
+    const height = Number(value.height);
+    if (![x, y, width, height].every((number) => Number.isFinite(number))) return null;
+    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  };
+  let currentEdge = normalizeFloatEdge(settings.floatEdge);
+  const edgeState = ref(currentEdge);
+  const windowCollapsed = ref(Boolean(settings.floatCollapsed) && hasHorizontalEdge(currentEdge));
+  // v2.6.2：贴边窗口是“满工作区高度的侧边栏”，但离开边缘 / 重新打开时要恢复用户原来的未贴边几何。
+  // restoreBounds 始终保存未贴边几何（宽度为展开宽度），贴边 / 窄条期间不被满高实际尺寸覆盖。
+  const fallbackRestoreBounds = {
+    x: 0,
+    y: 0,
+    width: FLOAT_DEFAULT_WIDTH,
+    height: FLOAT_DEFAULT_HEIGHT,
+  };
+  let restoreBounds = sanitizeFloatBounds(settings.floatBounds) || { ...fallbackRestoreBounds };
+  const pluginWindowParams = new URLSearchParams(window.location.search);
+  const pluginWindowPluginId = pluginWindowParams.get("pluginId") || "";
+  const pluginWindowWindowId = pluginWindowParams.get("windowId") || "";
+  // 独立窗口是当前 window 的宿主页面；调整真实窗口宽度需要走宿主 windows.show（带 x/y/宽/高）。
+  const resizeDetachedWindow = async (nextBounds) => {
+    try {
+      const api = window.electron?.plugins?.windows;
+      if (!api || typeof api.show !== "function" || !pluginWindowPluginId || !pluginWindowWindowId) return null;
+      const result = await api.show(pluginWindowPluginId, pluginWindowWindowId, nextBounds);
+      if (result && result.bounds) return toWindowBounds(result.bounds);
+      if (result && result.ok === false) return null;
+      return toWindowBounds(await ctx.window?.getBounds?.());
+    } catch (error) {
+      console.warn("[echo-right-sidebar] 调整独立窗口尺寸失败", error);
+      return null;
+    }
+  };
   let lastRemotePrefsJson = JSON.stringify(settings);
   let edgeEnforced = false;
+
+  /* ---- 停靠握手：发请求 → 主窗口恢复侧栏并写回 prefs.detached=false → 窗口收到确认后才隐藏 ---- */
+  const dockPending = ref(false);
+  let docking = false;
+  let dockAttempts = 0;
+  let dockRetryTimer = 0;
+  const DOCK_RETRY_MS = 500;
+  const DOCK_MAX_ATTEMPTS = 30;
+
+  const finishDock = () => {
+    if (dockRetryTimer) {
+      clearTimeout(dockRetryTimer);
+      dockRetryTimer = 0;
+    }
+    docking = false;
+    dockAttempts = 0;
+    dockPending.value = false;
+    try {
+      ctx.window?.hide?.();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const requestDock = () => {
+    postToMain({ type: "dock" });
+    if (dockAttempts === 0) {
+      // 让主窗口回到前台（被最小化 / 遮挡时也能看到恢复后的侧栏）；旧版宿主没有该 API 时忽略。
+      try {
+        const result = ctx.host?.showOnTop?.("main");
+        if (result && typeof result.catch === "function") result.catch(() => {});
+      } catch {
+        /* ignore */
+      }
+    }
+    dockAttempts += 1;
+    if (dockRetryTimer) clearTimeout(dockRetryTimer);
+    dockRetryTimer = setTimeout(() => {
+      dockRetryTimer = 0;
+      if (stopped || !docking) return;
+      if (dockAttempts >= DOCK_MAX_ATTEMPTS) {
+        // 重试用尽：恢复按钮但保持窗口可见，避免“两边都消失”。
+        docking = false;
+        dockPending.value = false;
+        try {
+          ctx.toast?.warning?.("停靠请求未得到主窗口响应，请重试");
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      requestDock();
+    }, DOCK_RETRY_MS);
+  };
+
+  const dock = () => {
+    if (docking || stopped) return;
+    dockAttempts = 0;
+    docking = true;
+    dockPending.value = true;
+    requestDock();
+  };
 
   const applyWindowVisuals = () => {
     const el = document.documentElement;
@@ -489,12 +607,6 @@ export async function activateWindow(ctx) {
     const radius = clamp(Number(settings.floatRadius) || 0, 0, 24);
     el.style.setProperty("--ers-window-opacity", String(opacity));
     el.style.setProperty("--ers-window-radius", `${radius}px`);
-    el.style.setProperty(
-      "--ers-window-shadow",
-      settings.floatShadow === false
-        ? "none"
-        : "0 18px 48px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--ers-window-border)",
-    );
   };
   applyWindowVisuals();
 
@@ -508,6 +620,11 @@ export async function activateWindow(ctx) {
     vue,
     openLyricsPage,
     windowMode: true,
+    windowCollapsed,
+    windowEdge: edgeState,
+    setWindowCollapsed: (next) => {
+      void applyWindowCollapsed(Boolean(next));
+    },
   });
   const renderIcon = ui.renderIcon;
 
@@ -515,12 +632,32 @@ export async function activateWindow(ctx) {
   /* 主题由快照驱动；prefs / playMode 由主窗口广播                          */
   /* ------------------------------------------------------------------ */
 
+  let collapseSyncedFromRemote = false;
   const applyRemotePrefs = (prefs) => {
     if (!prefs || typeof prefs !== "object") return;
-    Object.assign(settings, normalizePrefs(prefs));
+    const merged = normalizePrefs(prefs);
+    if (!collapseSyncedFromRemote) {
+      collapseSyncedFromRemote = true;
+      const remoteEdge = normalizeFloatEdge(merged.floatEdge);
+      const remoteRestore = sanitizeFloatBounds(merged.floatBounds);
+      if (remoteRestore) restoreBounds = remoteRestore;
+      windowCollapsed.value = Boolean(merged.floatCollapsed) && hasHorizontalEdge(remoteEdge);
+      if (startupFitTimer) {
+        clearTimeout(startupFitTimer);
+        startupFitTimer = 0;
+      }
+      // 首次拿到主窗口的权威 prefs 后再做工作区适配，避免窄条 / 展开状态与真实窗口宽度短暂错位。
+      setTimeout(() => {
+        if (!stopped) void fitWindowToWorkArea();
+      }, 0);
+    }
+    // 窄条状态由独立窗口持有并上报主窗口；忽略桥上还没更新的旧值，避免收起/展开来回翻转。
+    merged.floatCollapsed = windowCollapsed.value;
+    Object.assign(settings, merged);
     lastRemotePrefsJson = JSON.stringify(settings);
     applyWindowVisuals();
-    if (typeof settings.floatEdge === "string") currentEdge = settings.floatEdge;
+    currentEdge = normalizeFloatEdge(settings.floatEdge);
+    edgeState.value = currentEdge;
     if (!edgeEnforced) {
       edgeEnforced = true;
       if (edgeTimer) clearTimeout(edgeTimer);
@@ -532,6 +669,7 @@ export async function activateWindow(ctx) {
   };
 
   let lastBridgeSeq = 0;
+  let lastBridgeUpdatedAt = 0;
   let lastQueueSnapSeq = 0;
   let bridgeBusy = false;
 
@@ -541,9 +679,14 @@ export async function activateWindow(ctx) {
     try {
       const bridge = await ctx.storage.get(BRIDGE_KEY);
       const bridgeSeq = Number(bridge?.seq) || 0;
-      const bridgeChanged = Boolean(bridge) && bridgeSeq !== lastBridgeSeq;
+      const bridgeUpdatedAt = Number(bridge?.updatedAt) || 0;
+      // 主窗口插件重载后桥序号会重新从 1 开始，单看 seq 会漏掉新快照；updatedAt 一并比较。
+      const bridgeChanged =
+        Boolean(bridge) &&
+        (bridgeSeq !== lastBridgeSeq || bridgeUpdatedAt !== lastBridgeUpdatedAt);
       if (!stopped && bridge && bridgeChanged) {
         lastBridgeSeq = bridgeSeq;
+        lastBridgeUpdatedAt = bridgeUpdatedAt;
         if (bridge.prefs) applyRemotePrefs(bridge.prefs);
         if (typeof bridge.playMode === "string" && bridge.playMode) playMode.value = bridge.playMode;
         if (Array.isArray(bridge.queueList)) state.queueList = bridge.queueList;
@@ -561,6 +704,10 @@ export async function activateWindow(ctx) {
           lastQueueSnapSeq = Number(queueSnap.seq) || 0;
           state.activeQueueSnapshot = queueSnap;
         }
+      }
+      // 停靠握手确认：主窗口收到 dock 后强制写回的桥快照里 prefs.detached 为 false。
+      if (docking && bridge && bridge.prefs && bridge.prefs.detached === false) {
+        finishDock();
       }
     } catch {
       /* ignore */
@@ -586,6 +733,9 @@ export async function activateWindow(ctx) {
   const SNAP_THRESHOLD = 26;
   let lastObserved = null;
   let lastCommitted = null;
+  // 125% 缩放下非 4 的倍数的窗口宽高会被系统取整后回写，再次当作目标就会每次 +1；
+  // 收起 / 展开这类程序化尺寸统一对齐到 4 的倍数，避免反复切换慢慢“长高”。
+  const roundTo4 = (value) => Math.max(4, Math.round((Number(value) || 0) / 4) * 4);
 
   const getScreenArea = () => {
     const screen = window.screen;
@@ -609,70 +759,88 @@ export async function activateWindow(ctx) {
     height: bounds.height,
   });
 
-  const splitEdge = (edge) => String(edge || "").split(/[+,\s]+/).filter(Boolean);
-
-  const anchorToEdge = (bounds, edge) => {
+  // Windows 在 125% 缩放下会把 setBounds 的宽高取整（48px 宽的窄条尤其明显）。
+  // 用“请求值 → 实际值 → 再请求”迭代到不动点，避免收起 / 展开或贴边时宽高清零后仍 ±1~4px 漂移；
+  // side 传入时每轮按实际宽度重新贴紧所选边缘（右边缘不会多出几像素）。
+  const resizeUntilStable = async (target, side = "") => {
     const area = getScreenArea();
-    const parts = splitEdge(edge);
-    let x = bounds.x;
-    let y = bounds.y;
-    if (parts.includes("left")) x = area.left;
-    if (parts.includes("right")) x = area.left + area.width - bounds.width;
-    if (parts.includes("top")) y = area.top;
-    if (parts.includes("bottom")) y = area.top + area.height - bounds.height;
-    return { x, y };
+    let next = { ...target };
+    let actual = null;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      if (side === "left") next = { ...next, x: area.left };
+      else if (side === "right") next = { ...next, x: area.left + area.width - next.width };
+      const result = await resizeDetachedWindow(next);
+      actual = result || toWindowBounds(await ctx.window?.getBounds?.());
+      if (!actual) break;
+      if (actual.width === next.width && actual.height === next.height) break;
+      next = { ...next, width: actual.width, height: actual.height };
+    }
+    return actual;
   };
 
+  const splitEdge = (edge) => String(edge || "").split(/[+,\s]+/).filter(Boolean);
+
   const computeSnap = (bounds, area) => {
-    const parts = [];
     let x = bounds.x;
-    let y = bounds.y;
+    let edge = "";
     const dLeft = bounds.x - area.left;
     const dRight = area.left + area.width - (bounds.x + bounds.width);
-    const dTop = bounds.y - area.top;
-    const dBottom = area.top + area.height - (bounds.y + bounds.height);
     if (dLeft <= SNAP_THRESHOLD && dLeft <= dRight) {
-      parts.push("left");
       x = area.left;
+      edge = "left";
     } else if (dRight <= SNAP_THRESHOLD) {
-      parts.push("right");
       x = area.left + area.width - bounds.width;
+      edge = "right";
     }
-    if (dTop <= SNAP_THRESHOLD && dTop <= dBottom) {
-      parts.push("top");
-      y = area.top;
-    } else if (dBottom <= SNAP_THRESHOLD) {
-      parts.push("bottom");
-      y = area.top + area.height - bounds.height;
+    // 只吸附左 / 右边缘；上 / 下边缘不吸附。贴住左右后由 settleBounds 扩成满工作区高度的侧边栏。
+    return { x, y: bounds.y, edge };
+  };
+
+  const restoreWidthValue = () =>
+    clamp(roundTo4(restoreBounds.width), FLOAT_MIN_WIDTH, FLOAT_MAX_WIDTH);
+
+  // 贴边侧边栏的完整目标：贴住左 / 右边缘、y=工作区顶部、高度占满整个工作区。
+  const snappedTarget = (side, width, area) => ({
+    x: side === "left" ? area.left : area.left + area.width - width,
+    y: area.top,
+    width,
+    height: area.height,
+  });
+
+  // 主窗口保存的 floatBounds 始终是未贴边恢复几何（展开宽度；贴边时 x 记在贴边位置，y/高度仍是未贴边值）。
+  // 贴边时真实窗口是满高侧边栏，不能把满高 / 全宽尺寸写回，否则离开边缘或重启后回不到用户原来的大小。
+  const persistBoundsFor = (bounds, edge) => {
+    const side = normalizeFloatEdge(edge);
+    if (!hasHorizontalEdge(side)) {
+      return {
+        x: bounds.x,
+        y: bounds.y,
+        width: restoreWidthValue(),
+        height: clamp(roundTo4(restoreBounds.height), FLOAT_MIN_HEIGHT, FLOAT_MAX_HEIGHT),
+      };
     }
-    return { x, y, edge: parts.join("+") };
+    const area = getScreenArea();
+    const width = restoreWidthValue();
+    return {
+      x: side === "left" ? area.left : area.left + area.width - width,
+      y: Math.round(restoreBounds.y),
+      width,
+      height: clamp(roundTo4(restoreBounds.height), FLOAT_MIN_HEIGHT, FLOAT_MAX_HEIGHT),
+    };
   };
 
   const broadcastBounds = (bounds, edge) => {
+    const persisted = persistBoundsFor(bounds, edge);
     postToMain({
       type: "bounds",
-      bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+      bounds: { x: persisted.x, y: persisted.y, width: persisted.width, height: persisted.height },
       edge,
     });
   };
 
   async function enforceSavedEdge() {
-    if (stopped) return;
-    try {
-      if (!currentEdge || !ctx.window?.getBounds) return;
-      const bounds = await ctx.window.getBounds();
-      if (!bounds) return;
-      const anchored = anchorToEdge(bounds, currentEdge);
-      const area = getScreenArea();
-      const next = clampToArea({ ...bounds, x: anchored.x, y: anchored.y }, area);
-      if (next.x !== bounds.x || next.y !== bounds.y) {
-        await ctx.window.move({ x: next.x, y: next.y });
-      }
-      lastObserved = { ...bounds, x: next.x, y: next.y };
-      lastCommitted = { ...bounds, x: next.x, y: next.y };
-    } catch {
-      /* ignore */
-    }
+    if (stopped || pointerInteraction) return;
+    await fitWindowToWorkArea();
   }
 
   const snapHint = ref("");
@@ -680,8 +848,8 @@ export async function activateWindow(ctx) {
 
   const showSnapHint = (edge) => {
     if (!edge) return;
-    const labels = { left: "左", right: "右", top: "上", bottom: "下" };
-    const text = splitEdge(edge)
+    const labels = { left: "左", right: "右" };
+    const text = splitEdge(normalizeFloatEdge(edge))
       .map((part) => labels[part] || part)
       .join("·");
     snapHint.value = `已吸附到屏幕${text}边缘`;
@@ -692,11 +860,218 @@ export async function activateWindow(ctx) {
     }, 1600);
   };
 
-  async function settleBounds() {
-    if (stopped) return;
+  /* ---- 贴边吸入动画：把真实窗口位置用缓出插值滑到贴边位置（约 200ms） ---- */
+  let snapAnimating = false;
+  let snapAnimTimer = 0;
+  let snapStartedAt = 0;
+  let snapAnimToken = 0;
+  let snapAnimResolve = null;
+  const prefersReducedMotion = () => {
     try {
-      const bounds = await ctx.window.getBounds();
+      return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    } catch {
+      return false;
+    }
+  };
+  const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+  const cancelSnapAnimation = () => {
+    if (!snapAnimating && !snapAnimTimer) return;
+    snapAnimToken += 1;
+    snapAnimating = false;
+    if (snapAnimTimer) {
+      clearTimeout(snapAnimTimer);
+      snapAnimTimer = 0;
+    }
+    const finish = snapAnimResolve;
+    snapAnimResolve = null;
+    if (finish) {
+      try {
+        finish();
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+  // 贴边 / 离开边缘的吸入动画：同时缓动 x、y 与高度（宽度保持不变），让窗口像被吸成整条侧边栏。
+  const animateWindowBounds = (from, to, duration, token) =>
+    new Promise((resolve) => {
+      if (stopped || token !== snapAnimToken) {
+        resolve();
+        return;
+      }
+      snapAnimResolve = resolve;
+      const finish = () => {
+        if (snapAnimResolve === resolve) snapAnimResolve = null;
+        resolve();
+      };
+      const clock = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
+      const startedAt = clock();
+      // 用 setTimeout 逐帧推进而不是 rAF：窗口被遮挡 / 最小化时 rAF 会被暂停甚至丢弃，
+      // 定时器虽被节流但仍会执行，动画不会卡在“进行中”状态。
+      const step = async () => {
+        if (stopped || token !== snapAnimToken) {
+          snapAnimTimer = 0;
+          finish();
+          return;
+        }
+        const now = clock();
+        const t = clamp((now - startedAt) / duration, 0, 1);
+        const eased = easeOutCubic(t);
+        const x = Math.round(from.x + (to.x - from.x) * eased);
+        const y = Math.round(from.y + (to.y - from.y) * eased);
+        const width = t >= 1 ? Math.round(to.width) : Math.round(from.width + (to.width - from.width) * eased);
+        const height = t >= 1 ? Math.round(to.height) : Math.round(from.height + (to.height - from.height) * eased);
+        try {
+          // 显式带宽高：收缩 / 扩张高度时逐帧传入插值高度，避免宿主用上一帧舍入值回写造成额外漂移。
+          await ctx.window.move({
+            x,
+            y,
+            width,
+            height,
+          });
+        } catch {
+          /* ignore */
+        }
+        if (token !== snapAnimToken) {
+          finish();
+          return;
+        }
+        if (t < 1 && !stopped) {
+          snapAnimTimer = setTimeout(step, 16);
+        } else {
+          snapAnimTimer = 0;
+          finish();
+        }
+      };
+      snapAnimTimer = setTimeout(step, 0);
+    });
+
+  // 一次完整的“吸入 / 退出侧边栏”过渡：先缓动到目标，再迭代到系统取整后的稳定尺寸。
+  // 返回最终实际 bounds；被新的拖拽 / 缩放打断时返回 null。
+  const runSnapTransition = async (from, target, edge) => {
+    const side = hasHorizontalEdge(edge) ? edge : "";
+    if (prefersReducedMotion()) {
+      const stable = await resizeUntilStable(target, side);
+      return stable || toWindowBounds(await ctx.window?.getBounds?.());
+    }
+    const token = ++snapAnimToken;
+    snapAnimating = true;
+    snapStartedAt = Date.now();
+    try {
+      await animateWindowBounds(from, target, 260, token);
+      if (token !== snapAnimToken) return null;
+      const stable = await resizeUntilStable(target, side);
+      if (token !== snapAnimToken) return null;
+      return stable || toWindowBounds(await ctx.window?.getBounds?.());
+    } finally {
+      if (token === snapAnimToken) snapAnimating = false;
+    }
+  };
+
+  /* ---- 指针交互状态：拖动 / 缩放进行中不做位置结算，避免与宿主拖拽互相覆盖 ---- */
+  let pointerInteraction = 0; // 0 无，1 拖动，2 缩放
+  let interactionPointerId = null;
+  let afterInteractionTimer = 0;
+  let fittingToWorkArea = false;
+  const DRAG_BLOCK_SELECTOR = [
+    "button",
+    "a[href]",
+    "input",
+    "select",
+    "textarea",
+    "label",
+    "[role='button']",
+    "[role='slider']",
+    "[role='menu']",
+    "[role='menuitem']",
+    "[role='menuitemradio']",
+    "[role='dialog']",
+    "[role='listbox']",
+    "[role='option']",
+    "[role='tab']",
+    "[role='switch']",
+    "[role='checkbox']",
+    "[role='radio']",
+    "[contenteditable='true']",
+    "[data-ers-window-no-drag]",
+    ".ers-ctx-menu",
+    ".ers-queue-menu",
+    ".ers-volume-popover",
+    ".ers-queue-list",
+    ".ers-lyrics-viewport--panel",
+  ].join(",");
+  const isDragBlockedTarget = (target) =>
+    Boolean(target && typeof target.closest === "function" && target.closest(DRAG_BLOCK_SELECTOR));
+  function clearInteractionListeners() {
+    document.removeEventListener("pointerup", onInteractionPointerEnd, true);
+    document.removeEventListener("pointercancel", onInteractionPointerEnd, true);
+    window.removeEventListener("blur", onInteractionPointerEnd);
+  }
+  function onInteractionPointerEnd(event) {
+    if (
+      event &&
+      event.pointerId !== undefined &&
+      interactionPointerId !== null &&
+      event.pointerId !== interactionPointerId
+    ) {
+      return;
+    }
+    const had = pointerInteraction;
+    pointerInteraction = 0;
+    interactionPointerId = null;
+    clearInteractionListeners();
+    if (!had || stopped) return;
+    if (afterInteractionTimer) clearTimeout(afterInteractionTimer);
+    afterInteractionTimer = setTimeout(async () => {
+      // 结算进行中也保持非 0，避免 450ms 轮询在 currentEdge 更新前用旧贴边把窗口拉回去。
+      afterInteractionTimer = -1;
+      try {
+        if (stopped || pointerInteraction || snapAnimating || windowCollapsed.value) return;
+        await settleBounds();
+      } finally {
+        afterInteractionTimer = 0;
+      }
+    }, 260);
+  }
+  function beginPointerInteraction(kind, event) {
+    if (stopped || windowCollapsed.value) return;
+    if (event && event.button !== 0) return;
+    cancelSnapAnimation();
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = 0;
+    }
+    if (afterInteractionTimer) {
+      clearTimeout(afterInteractionTimer);
+      afterInteractionTimer = 0;
+    }
+    pointerInteraction = kind;
+    interactionPointerId = event?.pointerId ?? null;
+    document.addEventListener("pointerup", onInteractionPointerEnd, true);
+    document.addEventListener("pointercancel", onInteractionPointerEnd, true);
+    window.addEventListener("blur", onInteractionPointerEnd);
+  }
+
+  async function settleBounds() {
+    if (stopped || snapAnimating || pointerInteraction || windowCollapsed.value) return;
+    try {
+      let bounds = toWindowBounds(await ctx.window.getBounds());
       if (!bounds) return;
+      // 展开状态的最小宽度仍为 260px（manifest 为窄条把最小宽度降到 48）。
+      if (bounds.width < FLOAT_MIN_WIDTH) {
+        const areaForMin = getScreenArea();
+        const sideForMin = normalizeFloatEdge(currentEdge);
+        const fixedWidth = FLOAT_MIN_WIDTH;
+        const fixedX =
+          sideForMin === "right" ? areaForMin.left + areaForMin.width - fixedWidth : bounds.x;
+        const fixed = await resizeDetachedWindow({
+          x: fixedX,
+          y: bounds.y,
+          width: fixedWidth,
+          height: bounds.height,
+        });
+        if (fixed) bounds = fixed;
+      }
       lastObserved = { ...bounds };
       const area = getScreenArea();
       const prev = lastCommitted;
@@ -709,73 +1084,306 @@ export async function activateWindow(ctx) {
       // 125% 缩放下 Windows 会舍入窗口矩形，移动时宽度可能抖动 1–3px；
       // 只有明显尺寸变化，或位置没变但尺寸变了，才算真正的 resize。
       const resized = sizeDelta > 4 || (!moved && sizeDelta > 0);
-      let next = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
-      let edge = currentEdge;
+      const previousEdge = normalizeFloatEdge(currentEdge);
+      const wasSnapped = hasHorizontalEdge(previousEdge);
+      let edge = previousEdge;
+      let target = { ...bounds };
+      let transition = false;
 
       if (resized) {
-        // 尺寸变化：原来贴在边缘的窗口继续固定在那条边上
-        if (edge) {
-          const anchored = anchorToEdge(next, edge);
-          next.x = anchored.x;
-          next.y = anchored.y;
+        if (hasHorizontalEdge(edge)) {
+          // 贴边状态缩放：宽度变化后继续贴边并保持满工作区高度；未贴边几何的宽度同步更新。
+          restoreBounds = { ...restoreBounds, width: roundTo4(bounds.width) };
+          target = snappedTarget(edge, roundTo4(bounds.width), area);
+          transition = true;
+        } else {
+          target = clampToArea({ ...bounds }, area);
+          restoreBounds = {
+            x: target.x,
+            y: target.y,
+            width: roundTo4(target.width),
+            height: roundTo4(target.height),
+          };
         }
-        next = clampToArea(next, area);
       } else {
-        // 移动后：靠近屏幕边缘就吸附并记录贴边状态
-        const snapped = computeSnap(next, area);
-        next.x = snapped.x;
-        next.y = snapped.y;
+        const snapped = computeSnap(bounds, area);
         edge = snapped.edge;
-        next = clampToArea(next, area);
-      }
-
-      const movedByUs = next.x !== bounds.x || next.y !== bounds.y;
-      const previousEdge = currentEdge;
-      currentEdge = edge;
-      if (edge && edge !== previousEdge) showSnapHint(edge);
-      if (movedByUs) {
-        try {
-          await ctx.window.move({ x: next.x, y: next.y });
-        } catch {
-          /* ignore */
-        }
-        // 重新读实际 bounds：setBounds 在 125% 缩放下可能再舍入 1–2px，
-        // 必须把实际值记为 lastObserved/lastCommitted，否则会无限触发 settle。
-        try {
-          const after = await ctx.window.getBounds();
-          if (after) {
-            lastObserved = { ...after };
-            lastCommitted = { ...after };
-            broadcastBounds(after, edge);
-            return;
+        if (hasHorizontalEdge(edge)) {
+          if (!wasSnapped) {
+            // 首次贴边（或重新贴边）：记录贴边前的未贴边高度 / y / 宽度，之后离开边缘恢复它。
+            // 宽 / 高取一直维护的恢复几何，而不是当前可能被系统取整 ±2px 的 bounds，避免每次贴边都“长胖”。
+            const width = restoreWidthValue();
+            restoreBounds = {
+              x: edge === "left" ? area.left : area.left + area.width - width,
+              y: bounds.y,
+              width,
+              height: roundTo4(restoreBounds.height),
+            };
           }
-        } catch {
-          /* ignore */
+          target = snappedTarget(edge, restoreWidthValue(), area);
+          transition = true;
+        } else if (wasSnapped) {
+          // 离开左 / 右边缘：恢复未贴边高度，纵向停在当前拖拽位置（按恢复高度夹紧）。
+          const width = restoreWidthValue();
+          const height = Math.min(
+            roundTo4(restoreBounds.height),
+            Math.max(FLOAT_MIN_HEIGHT, Math.floor(area.height / 4) * 4),
+          );
+          const y = clamp(bounds.y, area.top, Math.max(area.top, area.top + area.height - height));
+          target = { x: bounds.x, y, width, height };
+          restoreBounds = {
+            x: target.x,
+            y: target.y,
+            width: roundTo4(target.width),
+            height: roundTo4(target.height),
+          };
+          transition = true;
+        } else {
+          // 未贴边普通移动：保持用户尺寸，刷新未贴边几何。
+          target = { ...bounds };
+          restoreBounds = { ...restoreBounds, x: bounds.x, y: bounds.y };
         }
       }
 
-      lastCommitted = { ...next };
-      lastObserved = { ...next };
-      broadcastBounds(next, edge);
+      currentEdge = edge;
+      edgeState.value = edge;
+      if (edge && edge !== previousEdge) showSnapHint(edge);
+
+      const changed = !sameBounds(bounds, target);
+      let actual = bounds;
+      if (changed) {
+        if (transition) {
+          const transitioned = await runSnapTransition(bounds, target, edge);
+          if (!transitioned) return; // 被新的拖拽 / 缩放打断
+          actual = transitioned;
+        } else {
+          try {
+            await ctx.window.move({
+              x: target.x,
+              y: target.y,
+              width: roundTo4(target.width),
+              height: roundTo4(target.height),
+            });
+          } catch {
+            /* ignore */
+          }
+          if (pointerInteraction || windowCollapsed.value) return;
+          actual = toWindowBounds(await ctx.window.getBounds()) || target;
+        }
+      }
+
+      // 未贴边的最终实际尺寸作为下一次贴边的恢复几何；贴边时保持贴边前记录的未贴边几何。
+      if (!hasHorizontalEdge(edge)) {
+        restoreBounds = { ...restoreBounds, x: actual.x, y: actual.y };
+      }
+      lastObserved = { ...actual };
+      lastCommitted = { ...actual };
+      broadcastBounds(actual, edge);
     } catch {
       /* ignore */
     }
   }
 
   async function pollBounds() {
-    if (stopped || !ctx.window?.getBounds) return;
+    // 兜底：极端情况下（IPC 挂起等）动画标志卡住超过 2.5s 时自动解除，恢复位置轮询。
+    if (snapAnimating && Date.now() - snapStartedAt > 2500) snapAnimating = false;
+    if (stopped || snapAnimating || pointerInteraction || afterInteractionTimer || !ctx.window?.getBounds) return;
     try {
       const bounds = await ctx.window.getBounds();
       if (!bounds || stopped) return;
+      const area = getScreenArea();
+      const side = normalizeFloatEdge(edgeState.value);
+      const snappedSide = hasHorizontalEdge(side) ? side : "";
+      const widthForSnap = windowCollapsed.value ? FLOAT_COLLAPSED_WIDTH : restoreWidthValue();
+      const snappedX = snappedSide === "left" ? area.left : area.left + area.width - widthForSnap;
+      // 轮询兜底“打开 / 恢复 / 重新显示 / 停靠后再分离”场景：
+      // 贴边状态必须正好是满工作区侧边栏（x 贴边、y 工作区顶、高度满工作区、宽度为展开宽度或窄条 48）；
+      // 未贴边时窗口不得超出工作区（v2.6.2 之前收回超高窗口的逻辑保留）。
+      // 拖动 / 缩放进行中已在上方直接返回，不会与用户操作打架。
+      const needsSnapLayout =
+        Boolean(snappedSide) &&
+        (Math.abs(bounds.height - area.height) > 1 ||
+          Math.abs(bounds.y - area.top) > 1 ||
+          Math.abs(bounds.width - widthForSnap) > 1 ||
+          Math.abs(bounds.x - snappedX) > 1);
+      const needsFit =
+        needsSnapLayout ||
+        (!snappedSide &&
+          (bounds.height > area.height ||
+            (!windowCollapsed.value && bounds.width > area.width) ||
+            windowCollapsed.value));
+      if (needsFit && !fittingToWorkArea) {
+        lastObserved = { ...bounds };
+        await fitWindowToWorkArea();
+        return;
+      }
+      if (windowCollapsed.value) {
+        lastObserved = { ...bounds };
+        return;
+      }
       if (lastObserved && sameBounds(bounds, lastObserved)) return;
       lastObserved = { ...bounds };
       if (settleTimer) clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
         settleTimer = 0;
+        if (pointerInteraction || snapAnimating || windowCollapsed.value) return;
         void settleBounds();
       }, 320);
     } catch {
       /* ignore */
+    }
+  }
+
+  /* ---- 独立窗口收窄条：只在贴住左 / 右边缘时可用；窄条是真实 48px 宽的窗口 ---- */
+  async function applyWindowCollapsed(next) {
+    if (stopped) return;
+    const side = normalizeFloatEdge(edgeState.value);
+    if (next) {
+      if (!hasHorizontalEdge(side) || windowCollapsed.value) return;
+      const before = toWindowBounds(await ctx.window?.getBounds?.());
+      if (!before) return;
+      cancelSnapAnimation();
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = 0;
+      }
+      if (afterInteractionTimer) {
+        clearTimeout(afterInteractionTimer);
+        afterInteractionTimer = 0;
+      }
+      windowCollapsed.value = true;
+      settings.floatCollapsed = true;
+      // 窄条状态由窗口持有：显式上报，避免桥上旧 prefs 的“已同步”判断把这次变化吞掉。
+      postToMain({ type: "prefs", prefs: { ...settings, floatCollapsed: true } });
+      const area = getScreenArea();
+      // 窄条同样保持满工作区高度的侧边栏形态。
+      const target = snappedTarget(side, FLOAT_COLLAPSED_WIDTH, area);
+      const after = await resizeUntilStable(target, side);
+      const actual = after || toWindowBounds(await ctx.window?.getBounds?.());
+      if (actual) {
+        lastObserved = { ...actual };
+        lastCommitted = { ...actual };
+      }
+      return;
+    }
+    if (!windowCollapsed.value) return;
+    const area = getScreenArea();
+    const width = restoreWidthValue();
+    const target = snappedTarget(side, width, area);
+    cancelSnapAnimation();
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = 0;
+    }
+    if (afterInteractionTimer) {
+      clearTimeout(afterInteractionTimer);
+      afterInteractionTimer = 0;
+    }
+    const after = await resizeUntilStable(target, side);
+    // 先把真实窗口恢复到展开宽度，再切回展开 UI，避免展开内容在 48px 窄窗里闪一下。
+    windowCollapsed.value = false;
+    settings.floatCollapsed = false;
+    postToMain({ type: "prefs", prefs: { ...settings, floatCollapsed: false } });
+    const actual = after || toWindowBounds(await ctx.window?.getBounds?.());
+    if (actual) {
+      lastObserved = { ...actual };
+      lastCommitted = { ...actual };
+      broadcastBounds(actual, normalizeFloatEdge(currentEdge));
+    } else if (!stopped) {
+      if (afterInteractionTimer) clearTimeout(afterInteractionTimer);
+      afterInteractionTimer = setTimeout(() => {
+        afterInteractionTimer = 0;
+        if (!stopped && !windowCollapsed.value) void settleBounds();
+      }, 200);
+    }
+  }
+
+  /* ---- 启动 / 恢复时把超出当前工作区的高度收回工作区，避免窗口天生上下顶满 ---- */
+  async function fitWindowToWorkArea() {
+    if (stopped || pointerInteraction || afterInteractionTimer || fittingToWorkArea) return;
+    fittingToWorkArea = true;
+    try {
+      const before = toWindowBounds(await ctx.window?.getBounds?.());
+      if (!before) return;
+      const area = getScreenArea();
+      const side = normalizeFloatEdge(edgeState.value);
+      const snappedSide = hasHorizontalEdge(side) ? side : "";
+
+      if (snappedSide) {
+        const width = windowCollapsed.value ? FLOAT_COLLAPSED_WIDTH : restoreWidthValue();
+        const target = snappedTarget(side, width, area);
+        const needs =
+          Math.abs(before.x - target.x) > 1 ||
+          Math.abs(before.y - target.y) > 1 ||
+          Math.abs(before.width - target.width) > 1 ||
+          Math.abs(before.height - target.height) > 1;
+        if (!needs) {
+          lastObserved = { ...before };
+          lastCommitted = { ...before };
+          return;
+        }
+        const after = await resizeUntilStable(target, side);
+        const actual = after || toWindowBounds(await ctx.window?.getBounds?.()) || before;
+        lastObserved = { ...actual };
+        lastCommitted = { ...actual };
+        broadcastBounds(actual, snappedSide);
+        return;
+      }
+
+      // 未贴边：把超出工作区的尺寸收回工作区，并刷新未贴边恢复几何。
+      let next = { ...before };
+      let changed = false;
+      const maxHeight = Math.max(1, Math.floor(area.height / 4) * 4);
+      const maxWidth = Math.max(1, Math.floor(area.width / 4) * 4);
+      if (windowCollapsed.value) {
+        // 兜底：窄条状态没有贴边时按展开宽度 / 恢复高度处理（正常不会到这里）。
+        windowCollapsed.value = false;
+        settings.floatCollapsed = false;
+        postToMain({ type: "prefs", prefs: { ...settings, floatCollapsed: false } });
+        next.width = restoreWidthValue();
+        changed = true;
+      }
+      if (next.width > area.width + 1) {
+        next.width = Math.min(maxWidth, FLOAT_MAX_WIDTH);
+        changed = true;
+      }
+      if (next.height > area.height + 1) {
+        next.height = Math.min(maxHeight, FLOAT_MAX_HEIGHT);
+        changed = true;
+      }
+      const clampedY = clamp(next.y, area.top, Math.max(area.top, area.top + area.height - next.height));
+      if (clampedY !== next.y) {
+        next.y = clampedY;
+        changed = true;
+      }
+      const clampedX = clamp(
+        next.x,
+        area.left,
+        Math.max(area.left, area.left + area.width - next.width),
+      );
+      if (clampedX !== next.x) {
+        next.x = clampedX;
+        changed = true;
+      }
+      if (!changed) {
+        restoreBounds = { ...restoreBounds, x: before.x, y: before.y };
+        lastObserved = { ...before };
+        lastCommitted = { ...before };
+        return;
+      }
+      const after = await resizeUntilStable(next);
+      const actual = after || toWindowBounds(await ctx.window?.getBounds?.()) || next;
+      restoreBounds = {
+        x: actual.x,
+        y: actual.y,
+        width: roundTo4(actual.width),
+        height: roundTo4(actual.height),
+      };
+      lastObserved = { ...actual };
+      lastCommitted = { ...actual };
+      broadcastBounds(actual, "");
+    } finally {
+      fittingToWorkArea = false;
     }
   }
 
@@ -810,6 +1418,7 @@ export async function activateWindow(ctx) {
   const onVisibilityChange = () => {
     if (stopped || !isDocumentVisible()) return;
     void refreshSnapshot();
+    void fitWindowToWorkArea();
     void pollBounds();
     void pollBridge();
   };
@@ -820,6 +1429,19 @@ export async function activateWindow(ctx) {
   }
   void pollBridge();
 
+  /* ---- 扩大拖动热区：在整块窗口内容上监听 pointerdown，交互元素一律不触发拖动 ---- */
+  const onWindowPointerDownCapture = (event) => {
+    if (event.button !== 0) return;
+    if (windowCollapsed.value) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || !target.closest(".ers-window-frame")) return;
+    let kind = 0;
+    if (target.closest(".ers-window-resize-grip")) kind = 2;
+    else if (target.closest(".ers-window-drag-region")) kind = 1;
+    else if (target.closest(".ers-window-body") && !isDragBlockedTarget(target)) kind = 1;
+    if (kind) beginPointerInteraction(kind, event);
+  };
+
   /* ------------------------------------------------------------------ */
   /* 窗口外壳：拖动条 + 停靠按钮 + 缩放手柄                                 */
   /* ------------------------------------------------------------------ */
@@ -828,23 +1450,39 @@ export async function activateWindow(ctx) {
     name: "EchoRightSidebarWindow",
     setup() {
       const dragRegionEl = ref(null);
+      const bodyEl = ref(null);
       const resizeGripEl = ref(null);
       let dragCleanup = null;
+      let bodyDragCleanup = null;
+      let bodyGuard = null;
       let resizeCleanup = null;
 
-      const dock = () => {
-        postToMain({ type: "dock" });
-        // 兜底：主窗口没有响应时也把窗口藏起来，主窗口的轮询会恢复侧栏
-        setTimeout(() => {
-          try {
-            ctx.window?.hide?.();
-          } catch {
-            /* ignore */
-          }
-        }, 360);
+      // 监听器注册顺序很重要：guard 必须先于 drag.bind 注册，才能在冒泡阶段拦住交互元素的 pointerdown。
+      const onBodyPointerDownGuard = (event) => {
+        if (event.button !== 0) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) return;
+        if (windowCollapsed.value || isDragBlockedTarget(target)) {
+          event.stopImmediatePropagation();
+        }
       };
 
       onMounted(() => {
+        try {
+          document.addEventListener("pointerdown", onWindowPointerDownCapture, true);
+        } catch {
+          /* ignore */
+        }
+        try {
+          const body = bodyEl.value;
+          if (body && ctx.window?.drag?.bind) {
+            body.addEventListener("pointerdown", onBodyPointerDownGuard, false);
+            bodyGuard = body;
+            bodyDragCleanup = ctx.window.drag.bind(body);
+          }
+        } catch (error) {
+          console.warn("[echo-right-sidebar] 独立窗口内容区拖动初始化失败", error);
+        }
         try {
           if (dragRegionEl.value && ctx.window?.drag?.bind) {
             dragCleanup = ctx.window.drag.bind(dragRegionEl.value);
@@ -863,6 +1501,21 @@ export async function activateWindow(ctx) {
 
       onBeforeUnmount(() => {
         try {
+          document.removeEventListener("pointerdown", onWindowPointerDownCapture, true);
+        } catch {
+          /* ignore */
+        }
+        try {
+          if (bodyGuard) bodyGuard.removeEventListener("pointerdown", onBodyPointerDownGuard, false);
+        } catch {
+          /* ignore */
+        }
+        try {
+          if (typeof bodyDragCleanup === "function") bodyDragCleanup();
+        } catch {
+          /* ignore */
+        }
+        try {
           if (typeof dragCleanup === "function") dragCleanup();
         } catch {
           /* ignore */
@@ -873,13 +1526,27 @@ export async function activateWindow(ctx) {
           /* ignore */
         }
         dragCleanup = null;
+        bodyDragCleanup = null;
+        bodyGuard = null;
         resizeCleanup = null;
       });
 
-      return () =>
-        h("div", { class: "ers-window-frame" }, [
+      return () => {
+        const side = normalizeFloatEdge(edgeState.value);
+        const edgeParts = splitEdge(side);
+        return h(
+          "div",
+          {
+            class: [
+              "ers-window-frame",
+              edgeParts.includes("left") && "is-snapped-left",
+              edgeParts.includes("right") && "is-snapped-right",
+              windowCollapsed.value && "is-collapsed-window",
+            ],
+          },
+          [
           h("div", { class: "ers-window-panel" }, [
-            h("div", { class: "ers-window-bar" }, [
+            h("div", { class: "ers-window-chrome" }, [
               h(
                 "div",
                 {
@@ -888,32 +1555,40 @@ export async function activateWindow(ctx) {
                   title: "按住这里拖动窗口",
                   "data-ers-window-drag": "true",
                 },
-                [
-                  h("span", { class: "ers-window-grip", "aria-hidden": "true" }, [
-                    h("i"),
-                    h("i"),
-                    h("i"),
-                    h("i"),
-                    h("i"),
-                    h("i"),
-                  ]),
-                  h("span", { class: "ers-window-title" }, "右侧播放栏"),
-                ],
               ),
+              side
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "ers-window-dock ers-window-collapse",
+                      title: "收为窄条",
+                      "aria-label": "收为窄条",
+                      "data-ers-action": "collapse-window",
+                      disabled: dockPending.value || windowCollapsed.value,
+                      onClick: () => {
+                        void applyWindowCollapsed(true);
+                      },
+                    },
+                    [renderIcon("railCollapse", 15, 2)],
+                  )
+                : null,
               h(
                 "button",
                 {
                   type: "button",
-                  class: "ers-window-dock",
-                  title: "停靠回主界面右侧",
+                  class: ["ers-window-dock", dockPending.value && "is-busy"],
+                  title: dockPending.value ? "正在停靠…" : "停靠回主界面右侧",
                   "aria-label": "停靠回主界面右侧",
+                  "aria-busy": dockPending.value ? "true" : undefined,
                   "data-ers-action": "dock",
+                  disabled: dockPending.value,
                   onClick: dock,
                 },
-                [renderIcon("chevronsRight", 14, 2), h("span", "停靠")],
+                [renderIcon("dockRight", 15, 2)],
               ),
             ]),
-            h("div", { class: "ers-window-body" }, [h(ui.RightSidebar)]),
+            h("div", { class: "ers-window-body", ref: bodyEl }, [h(ui.RightSidebar)]),
           ]),
           snapHint.value
             ? h("div", { class: "ers-window-snap-hint", role: "status" }, snapHint.value)
@@ -925,6 +1600,7 @@ export async function activateWindow(ctx) {
             "aria-hidden": "true",
           }),
         ]);
+      };
     },
   });
 
@@ -942,6 +1618,12 @@ export async function activateWindow(ctx) {
   }
 
   postToMain({ type: "ready" });
+  // 兜底：若桥迟迟没有到，也把超出工作区的窗口收回工作区。
+  if (startupFitTimer) clearTimeout(startupFitTimer);
+  startupFitTimer = setTimeout(() => {
+    startupFitTimer = 0;
+    if (!stopped) void fitWindowToWorkArea();
+  }, 1000);
 
   /* ------------------------------------------------------------------ */
   /* 清理                                                                */
@@ -954,7 +1636,21 @@ export async function activateWindow(ctx) {
     clearInterval(tickTimer);
     clearTimeout(settleTimer);
     clearTimeout(edgeTimer);
+    clearTimeout(startupFitTimer);
+    startupFitTimer = 0;
     clearTimeout(snapHintTimer);
+    clearTimeout(dockRetryTimer);
+    if (afterInteractionTimer) {
+      clearTimeout(afterInteractionTimer);
+      afterInteractionTimer = 0;
+    }
+    try {
+      clearInteractionListeners();
+    } catch {
+      /* ignore */
+    }
+    clearTimeout(snapAnimTimer);
+    snapAnimTimer = 0;
     try {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     } catch {

@@ -9,6 +9,8 @@ import {
   rowMatchesId,
   queueBridgeSignature,
   sanitizeFloatBounds,
+  normalizeFloatEdge,
+  computeWheelScrollStep,
   getCoverUrl,
   getCoverFallbackUrl,
   formatTime,
@@ -23,6 +25,10 @@ import {
   lyricLinesSignature,
   isQueueRowFullyVisible,
   shouldFollowActiveChange,
+  LYRICS_FONT_WEIGHT_OPTIONS,
+  LYRICS_TEXT_ALIGN_OPTIONS,
+  parseLyricRoleTag,
+  buildDuetLayout,
 } from "../src/sidebar-ui.js";
 
 test("normalizePrefs：空值返回一份独立默认值", () => {
@@ -33,18 +39,59 @@ test("normalizePrefs：空值返回一份独立默认值", () => {
   assert.notEqual(first.lyricOffsets, DEFAULT_SETTINGS.lyricOffsets);
 });
 
-test("默认值：歌词面板不透明度 0%，已移除 splitRatio 设置且不覆盖其他已保存设置", () => {
+test("normalizeFloatEdge：只保留左右吸附，旧版上下边缘值被丢弃", () => {
+  assert.equal(normalizeFloatEdge("right+bottom"), "right");
+  assert.equal(normalizeFloatEdge("top+left"), "left");
+  assert.equal(normalizeFloatEdge("bottom"), "");
+  assert.equal(normalizeFloatEdge("top"), "");
+  assert.equal(normalizeFloatEdge("left+right"), "left");
+  assert.equal(normalizeFloatEdge(""), "");
+  assert.equal(normalizeFloatEdge(null), "");
+  assert.equal(normalizePrefs({ floatEdge: "right+bottom" }).floatEdge, "right");
+  assert.equal(normalizePrefs({ floatEdge: "top" }).floatEdge, "");
+});
+
+test("floatCollapsed：布尔值归一化，默认 false", () => {
+  assert.equal(DEFAULT_SETTINGS.floatCollapsed, false);
+  assert.equal(normalizePrefs(null).floatCollapsed, false);
+  assert.equal(normalizePrefs({ floatCollapsed: true }).floatCollapsed, true);
+  assert.equal(normalizePrefs({ floatCollapsed: "yes" }).floatCollapsed, false);
+});
+
+test("computeWheelScrollStep：按帧间隔指数缓动，帧率无关且最终收敛", () => {
+  let a = 0;
+  let b = 0;
+  for (let i = 0; i < 6; i += 1) a = computeWheelScrollStep(a, 100, 16);
+  for (let i = 0; i < 12; i += 1) b = computeWheelScrollStep(b, 100, 8);
+  assert.ok(Math.abs(a - b) < 1e-6);
+  assert.ok(a > 0 && a < 100);
+  let cur = 0;
+  for (let i = 0; i < 160; i += 1) cur = computeWheelScrollStep(cur, 100, 16);
+  assert.ok(Math.abs(100 - cur) < 0.01);
+  assert.equal(computeWheelScrollStep(50, 50, 16), 50);
+  assert.ok(computeWheelScrollStep(100, 0, 16) < 100);
+});
+
+test("默认值：已移除的旧设置不再出现，旧 prefs 中的残留字段被忽略", () => {
   assert.equal("splitRatio" in DEFAULT_SETTINGS, false);
-  assert.equal(DEFAULT_SETTINGS.lyricsPanelOpacity, 0);
   const defaults = normalizePrefs(null);
   assert.equal("splitRatio" in defaults, false);
-  assert.equal(defaults.lyricsPanelOpacity, 0);
-  const saved = normalizePrefs({ splitRatio: 0.62, lyricsPanelOpacity: 42 });
+  for (const key of ["lyricsTextShadow", "lyricsTextStroke", "lyricsPanelOpacity", "floatShadow"]) {
+    assert.equal(key in DEFAULT_SETTINGS, false);
+    assert.equal(key in defaults, false);
+  }
+  assert.equal(DEFAULT_SETTINGS.lyricsFontWeight, 400);
+  const saved = normalizePrefs({
+    splitRatio: 0.62,
+    lyricsPanelOpacity: 42,
+    lyricsTextShadow: true,
+    lyricsTextStroke: true,
+    floatShadow: false,
+  });
   assert.equal("splitRatio" in saved, false);
-  assert.equal(saved.lyricsPanelOpacity, 42);
-  const oldSaved = normalizePrefs({ splitRatio: 0.6, lyricsPanelOpacity: 100 });
-  assert.equal("splitRatio" in oldSaved, false);
-  assert.equal(oldSaved.lyricsPanelOpacity, 100);
+  for (const key of ["lyricsTextShadow", "lyricsTextStroke", "lyricsPanelOpacity", "floatShadow"]) {
+    assert.equal(key in saved, false);
+  }
 });
 
 test("normalizePrefs：数值范围钳制与非法枚举回退", () => {
@@ -52,7 +99,6 @@ test("normalizePrefs：数值范围钳制与非法枚举回退", () => {
     width: 100,
     lyricsFontSize: 99,
     lyricsLineHeight: 9,
-    lyricsPanelOpacity: 200,
     lyricsPanelBlur: -5,
     themeBackgroundOpacity: 1,
     floatOpacity: 500,
@@ -70,7 +116,6 @@ test("normalizePrefs：数值范围钳制与非法枚举回退", () => {
   assert.equal("splitRatio" in prefs, false);
   assert.equal(prefs.lyricsFontSize, 20);
   assert.equal(prefs.lyricsLineHeight, 2.4);
-  assert.equal(prefs.lyricsPanelOpacity, 100);
   assert.equal(prefs.lyricsPanelBlur, 0);
   assert.equal(prefs.themeBackgroundOpacity, 40);
   assert.equal(prefs.floatOpacity, 100);
@@ -80,33 +125,149 @@ test("normalizePrefs：数值范围钳制与非法枚举回退", () => {
   assert.equal(prefs.panelView, "queue");
   assert.equal(prefs.lyricJumpMode, "single");
   assert.equal(prefs.lyricsFontFamily, "inherit");
-  assert.equal(prefs.lyricsFontWeight, 500);
-  assert.equal(prefs.lyricsTextAlign, "center");
+  assert.equal(prefs.lyricsFontWeight, 400);
+  assert.equal(prefs.lyricsTextAlign, "right");
   assert.deepEqual(prefs.lyricOffsets, { a: 0.3, b: -5 });
 });
 
-test("normalizePrefs：保留合法的新歌词设置", () => {
+test("normalizePrefs：保留合法的歌词设置", () => {
   const prefs = normalizePrefs({
     lyricsFontFamily: "kai",
     lyricsFontWeight: 700,
     lyricsTextAlign: "left",
-    lyricsTextShadow: true,
-    lyricsTextStroke: true,
     lyricOffsets: { songA: 0.4, songB: -0.5 },
   });
   assert.equal(prefs.lyricsFontFamily, "kai");
   assert.equal(prefs.lyricsFontWeight, 700);
   assert.equal(prefs.lyricsTextAlign, "left");
-  assert.equal(prefs.lyricsTextShadow, true);
-  assert.equal(prefs.lyricsTextStroke, true);
   assert.deepEqual(prefs.lyricOffsets, { songA: 0.4, songB: -0.5 });
 });
 
 test("normalizePrefs：布尔值只接受 boolean", () => {
-  const prefs = normalizePrefs({ rotateCover: "false", lyricsTextShadow: 1, lyricsTextStroke: 0 });
+  const prefs = normalizePrefs({ rotateCover: "false", queueCover: 0, lyricsVisible: "yes", floatMini: "true" });
   assert.equal(prefs.rotateCover, true);
-  assert.equal(prefs.lyricsTextShadow, false);
-  assert.equal(prefs.lyricsTextStroke, false);
+  assert.equal(prefs.queueCover, true);
+  assert.equal(prefs.lyricsVisible, true);
+  assert.equal(prefs.floatMini, false);
+});
+
+test("歌词字重：只保留常规 / 加粗两项，旧四档数值迁移到最接近的可用字重", () => {
+  assert.deepEqual(
+    LYRICS_FONT_WEIGHT_OPTIONS.map((option) => option.value),
+    [400, 700],
+  );
+  assert.equal(normalizePrefs(null).lyricsFontWeight, 400);
+  assert.equal(normalizePrefs({ lyricsFontWeight: 400 }).lyricsFontWeight, 400);
+  assert.equal(normalizePrefs({ lyricsFontWeight: 500 }).lyricsFontWeight, 400);
+  assert.equal(normalizePrefs({ lyricsFontWeight: 600 }).lyricsFontWeight, 700);
+  assert.equal(normalizePrefs({ lyricsFontWeight: 700 }).lyricsFontWeight, 700);
+  assert.equal(normalizePrefs({ lyricsFontWeight: "bad" }).lyricsFontWeight, 400);
+});
+
+test("歌词对齐：新增右对齐，非法值回退居中", () => {
+  assert.deepEqual(
+    LYRICS_TEXT_ALIGN_OPTIONS.map((option) => option.value),
+    ["center", "left", "right"],
+  );
+  assert.equal(normalizePrefs({ lyricsTextAlign: "right" }).lyricsTextAlign, "right");
+  assert.equal(normalizePrefs({ lyricsTextAlign: "left" }).lyricsTextAlign, "left");
+  assert.equal(normalizePrefs({ lyricsTextAlign: "justify" }).lyricsTextAlign, "center");
+  assert.equal(normalizePrefs(null).lyricsTextAlign, "center");
+});
+
+test("对唱角色标签：识别行首 / 行尾的角色写法并去掉标签文本", () => {
+  const male = parseLyricRoleTag("男：海平面远方开始阴霾");
+  assert.equal(male.role, "male");
+  assert.equal(male.text, "海平面远方开始阴霾");
+  const female = parseLyricRoleTag("(女) 我的脸上始终挟带");
+  assert.equal(female.role, "female");
+  assert.equal(female.text, "我的脸上始终挟带");
+  const chorus = parseLyricRoleTag("合唱：转身离开");
+  assert.equal(chorus.role, "chorus");
+  assert.equal(chorus.text, "转身离开");
+  const alpha = parseLyricRoleTag("A: hello");
+  assert.equal(alpha.role, "a");
+  assert.equal(alpha.text, "hello");
+  const tail = parseLyricRoleTag("歌词（合）");
+  assert.equal(tail.role, "chorus");
+  assert.equal(tail.text, "歌词");
+  // 单独成行的角色标记（珊瑚海等歌词的写法）没有正文，标记为 standalone
+  const solo = parseLyricRoleTag("男：");
+  assert.equal(solo.role, "male");
+  assert.equal(solo.text, "");
+  assert.equal(solo.standalone, true);
+  // 普通歌词里的同名单词不应被误判
+  assert.equal(parseLyricRoleTag("男人的好").role, "");
+  assert.equal(parseLyricRoleTag("A love so beautiful").role, "");
+  assert.equal(parseLyricRoleTag("").role, "");
+});
+
+test("对唱布局：先出现的声部在左、另一位在右，合唱居中，续行沿用上一位", () => {
+  const layout = buildDuetLayout([
+    { text: "前奏" },
+    { text: "男：A" },
+    { text: "B" },
+    { text: "女：C" },
+    { text: "D" },
+    { text: "合：E" },
+    { text: "F" },
+  ]);
+  assert.equal(layout.duet, true);
+  assert.deepEqual(layout.sides, { left: "male", right: "female" });
+  assert.deepEqual(
+    layout.lines.map((line) => line.alignment),
+    ["center", "left", "left", "right", "right", "center", "right"],
+  );
+  assert.deepEqual(
+    layout.lines.map((line) => line.text),
+    ["前奏", "A", "B", "C", "D", "E", "F"],
+  );
+});
+
+test("对唱布局：只有一位声部或没有角色标签时保持普通居中排版", () => {
+  const single = buildDuetLayout([
+    { text: "男：A" },
+    { text: "合唱：B" },
+    { text: "C" },
+  ]);
+  assert.equal(single.duet, false);
+  assert.deepEqual(
+    single.lines.map((line) => line.alignment),
+    ["center", "center", "center"],
+  );
+  assert.deepEqual(
+    single.lines.map((line) => line.text),
+    ["男：A", "合唱：B", "C"],
+  );
+  assert.equal(buildDuetLayout([]).duet, false);
+  assert.equal(buildDuetLayout(null).duet, false);
+  assert.equal(buildDuetLayout([{ text: "没有标签" }, { text: "普通歌词" }]).duet, false);
+});
+
+test("对唱布局：单独成行的角色标记被隐藏，并作为后续无标签行的段落方向", () => {
+  const layout = buildDuetLayout([
+    { text: "男：" },
+    { text: "A" },
+    { text: "B" },
+    { text: "女：" },
+    { text: "C" },
+    { text: "合：" },
+    { text: "D" },
+    { text: "E" },
+  ]);
+  assert.equal(layout.duet, true);
+  assert.deepEqual(
+    layout.lines.map((line) => line.hidden),
+    [true, false, false, true, false, true, false, false],
+  );
+  assert.deepEqual(
+    layout.lines.map((line) => line.alignment),
+    ["left", "left", "left", "right", "right", "center", "center", "center"],
+  );
+  assert.deepEqual(
+    layout.lines.filter((line) => !line.hidden).map((line) => line.text),
+    ["A", "B", "C", "D", "E"],
+  );
 });
 
 test("songIdOf：兼容多种字段并跳过无效值", () => {
