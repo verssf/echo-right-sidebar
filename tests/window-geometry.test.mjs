@@ -9,11 +9,13 @@ import {
   computeFloatSnap,
   clampFloatToArea,
   floatRestoreWidth,
+  snapWidthForSettings,
   persistFloatBounds,
   planFloatSettle,
   applyFloatSettleActual,
   floatNeedsSnapLayout,
   clampFloatWindowToArea,
+  floatNeedsWorkAreaFit,
 } from "../src/sidebar-ui.js";
 
 // 主屏：1920x1040，左上角 (0,0)
@@ -34,6 +36,26 @@ test("roundTo4：对齐到 4 的倍数且最小为 4", () => {
   assert.equal(roundTo4(-10), 4);
   assert.equal(roundTo4(undefined), 4);
   assert.equal(roundTo4("abc"), 4);
+});
+
+test("贴边宽度：严格保持设置值，不主动按 4px 取整", () => {
+  for (const width of [260, 262, 266, 270, 272, 440]) {
+    assert.equal(snapWidthForSettings(width), width);
+  }
+  assert.equal(snapWidthForSettings(220), 260);
+  assert.equal(snapWidthForSettings(500), 440);
+  assert.equal(snapWidthForSettings(undefined), 260);
+});
+
+test("floatNeedsWorkAreaFit：自由窗口飘出工作区时也应触发适配", () => {
+  const area = { left: 100, top: 50, width: 1000, height: 800 };
+  const inside = { x: 100, y: 50, width: 304, height: 760 };
+  assert.equal(floatNeedsWorkAreaFit(inside, area), false);
+  assert.equal(floatNeedsWorkAreaFit({ ...inside, x: -200 }, area), true);
+  assert.equal(floatNeedsWorkAreaFit({ ...inside, x: 1000 }, area), true);
+  assert.equal(floatNeedsWorkAreaFit({ ...inside, y: -100 }, area), true);
+  assert.equal(floatNeedsWorkAreaFit({ ...inside, y: 200 }, area), true);
+  assert.equal(floatNeedsWorkAreaFit(inside, area, true), true);
 });
 
 test("hasHorizontalEdge：只认左右边缘", () => {

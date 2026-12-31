@@ -435,6 +435,10 @@ const clampFloatToArea = (bounds, area) => ({
 const floatRestoreWidth = (restoreBounds) =>
   clamp(roundTo4(restoreBounds.width), FLOAT_MIN_WIDTH, FLOAT_MAX_WIDTH);
 
+// 贴边宽度严格取设置值（260–440，设置滑块为 2px 步进）；不在这里主动做 4px 取整。
+const snapWidthForSettings = (value) =>
+  clamp(Math.round(Number(value) || WIDTH_MIN), WIDTH_MIN, WIDTH_MAX);
+
 // 主窗口保存的 floatBounds 始终是未贴边恢复几何（展开宽度；贴边时 x 记在贴边位置，y / 高度仍是未贴边值）。
 // 贴边时真实窗口是满高侧边栏，不能把满高 / 全宽尺寸写回，否则离开边缘或重启后回不到用户原来的大小。
 const persistFloatBounds = ({ bounds, edge, restoreBounds, area }) => {
@@ -549,6 +553,26 @@ const floatNeedsSnapLayout = (bounds, area, side, width) => {
     Math.abs(bounds.x - target.x) > 1
   );
 };
+
+const floatNeedsWorkAreaFit = (bounds, area, collapsed = false) => {
+  if (!bounds || !area) return false;
+  if (collapsed) return true;
+  return (
+    bounds.width > area.width + 1 ||
+    bounds.height > area.height + 1 ||
+    bounds.x < area.left - 1 ||
+    bounds.y < area.top - 1 ||
+    bounds.x + bounds.width > area.left + area.width + 1 ||
+    bounds.y + bounds.height > area.top + area.height + 1
+  );
+};
+
+const canRunWindowWorkAreaFit = (state = {}) =>
+  !state.stopped &&
+  !state.pointerInteraction &&
+  !state.afterInteractionTimer &&
+  !state.fittingToWorkArea &&
+  !state.snapAnimating;
 
 // 未贴边窗口超出工作区时收回工作区（fitWindowToWorkArea 的纯几何部分）。
 // collapsed=true 表示异常状态下仍是窄条却没有贴边，先按展开宽度处理。
@@ -870,6 +894,53 @@ const buildDuetLayout = (lines) => {
   });
   return { duet: true, lines: out, sides: { left: soloOrder[0], right: soloOrder[1] } };
 };
+
+/**
+ * 把歌词原始行号映射到实际渲染的可见行号：单独成行的角色标记会被对唱布局隐藏，
+ * 不能再用原始行号直接索引 DOM 节点。隐藏行优先落到下一条可见行，末尾则回落到上一条。
+ */
+const resolveVisibleLyricIndex = (hiddenFlags, targetIndex) => {
+  const hidden = Array.isArray(hiddenFlags) ? hiddenFlags : [];
+  if (hidden.length === 0) return Math.max(0, Math.floor(Number(targetIndex) || 0));
+  const count = hidden.length;
+  const index = clamp(Math.floor(Number(targetIndex) || 0), 0, count - 1);
+  if (!hidden[index]) return index;
+  for (let next = index + 1; next < count; next += 1) {
+    if (!hidden[next]) return next;
+  }
+  for (let previous = index - 1; previous >= 0; previous -= 1) {
+    if (!hidden[previous]) return previous;
+  }
+  return -1;
+};
+
+const computeVirtualLyricTarget = (
+  layout,
+  targetIndex,
+  hiddenFlags = [],
+  viewportHeight = 0,
+  pad = 0,
+) => {
+  const visibleIndex = resolveVisibleLyricIndex(hiddenFlags, targetIndex);
+  if (visibleIndex < 0) return null;
+  const tops = Array.isArray(layout?.tops) ? layout.tops : [];
+  const heights = Array.isArray(layout?.heights) ? layout.heights : [];
+  const top = Number(tops[visibleIndex]) || 0;
+  const height = Number(heights[visibleIndex]) || 0;
+  return Math.max(
+    0,
+    (Number(pad) || 0) + top - ((Number(viewportHeight) || 0) - height) / 2,
+  );
+};
+
+/** 三行小歌词按上半区实际可用高度决定是否自动隐藏；0 表示尚未测量完成。 */
+const shouldAutoHideSmallLyrics = (baseNowHeight, compactNowHeight, stripNeedHeight) =>
+  baseNowHeight > 0 &&
+  compactNowHeight > 0 &&
+  baseNowHeight < compactNowHeight + stripNeedHeight;
+
+const shouldUseCompactLyricSubs = (baseNowHeight, hasVisibleSubs) =>
+  Boolean(hasVisibleSubs) && Number(baseNowHeight) > 0 && Number(baseNowHeight) < 480;
 
 /** 队列某一行在可视区是否完整可见（与“回到正在播放”按钮的显示条件一致）。 */
 const isQueueRowFullyVisible = (position, scrollTop, viewportHeight) => {
@@ -1664,18 +1735,26 @@ function createSidebarUI(env) {
         const count = lines.value.length;
         if (!count) return;
         const targetIndex = index < 0 ? 0 : Math.min(index, count - 1);
+        const hiddenFlags = duetActive.value
+          ? duetLayout.value.lines.map((line) => Boolean(line.hidden))
+          : [];
         let target;
         if (isVirtualPanel.value) {
           // 虚拟模式只渲染可视区附近的行，用缓存 / 估算的行高计算目标位置。
-          const layout = lineLayout.value;
-          const nodeHeight = layout.heights[targetIndex] || 0;
-          target = Math.max(
-            0,
-            viewportPad.value + layout.tops[targetIndex] - (el.clientHeight - nodeHeight) / 2,
+          target = computeVirtualLyricTarget(
+            lineLayout.value,
+            targetIndex,
+            hiddenFlags,
+            el.clientHeight,
+            viewportPad.value,
           );
+          if (target === null) return;
         } else {
-          const nodes = el.querySelectorAll(".ers-lyric-line");
-          const node = nodes[targetIndex];
+          const renderedIndex = resolveVisibleLyricIndex(hiddenFlags, targetIndex);
+          const node =
+            renderedIndex >= 0
+              ? el.querySelector(`.ers-lyric-line[data-ers-lyric-index="${renderedIndex}"]`)
+              : null;
           if (!node) return;
           // 顶部留白由 measure() 写入 viewportPad，但 DOM 要等下一次渲染才生效。
           // 同一微任务里先 measure() 再量 offsetTop 会读到旧留白，高亮句会偏出一截；
@@ -4223,6 +4302,7 @@ function createSidebarUI(env) {
     setup() {
       const rootEl = ref(null);
       const rootHeight = ref(0);
+      const rootWidth = ref(0);
       // 歌词视图下收起小歌词后的信息区高度（px），用于高度过渡动画。
       const compactNowHeight = ref(0);
       // 三行小歌词（含翻译 / 罗马音与自身外边距）需要的高度，用于按实际空间判断是否自动隐藏。
@@ -4236,6 +4316,8 @@ function createSidebarUI(env) {
       const railCoverSrc = computed(() => (railCoverFallback.value ? railCoverRaw.value : railCover.value));
       const railPlaying = computed(() => Boolean(ctx.player.isPlaying?.value));
       let resizeObserver = null;
+      let compactMeasureTimer = 0;
+      let sidebarDisposed = false;
 
       watch(railCover, () => {
         railCoverFailed.value = false;
@@ -4243,6 +4325,7 @@ function createSidebarUI(env) {
       });
 
       const measureCompactNowHeight = () => {
+        if (sidebarDisposed) return;
         const aside = rootEl.value;
         if (!aside) return;
         const now = aside.querySelector(".ers-now");
@@ -4273,14 +4356,27 @@ function createSidebarUI(env) {
       };
       measureLyricsCompactHeight = measureCompactNowHeight;
 
+      const scheduleCompactMeasure = (delay = 60) => {
+        if (sidebarDisposed) return;
+        if (compactMeasureTimer) clearTimeout(compactMeasureTimer);
+        compactMeasureTimer = setTimeout(() => {
+          compactMeasureTimer = 0;
+          measureCompactNowHeight();
+        }, delay);
+      };
+
       const measureRoot = () => {
         const el = rootEl.value;
-        if (el && el.clientHeight > 0) {
-          const changed = rootHeight.value !== el.clientHeight;
-          rootHeight.value = el.clientHeight;
-          // 侧栏高度变化会改变封面等元素尺寸，歌词视图下需重新量一次紧凑高度。
-          if (changed) void nextTick(() => measureCompactNowHeight());
-        }
+        if (!el || el.clientHeight <= 0) return;
+        const nextHeight = el.clientHeight;
+        const nextWidth = el.clientWidth;
+        const heightChanged = rootHeight.value !== nextHeight;
+        const widthChanged = rootWidth.value !== nextWidth;
+        rootHeight.value = nextHeight;
+        rootWidth.value = nextWidth;
+        // 高度变化会改变封面等元素尺寸；宽度变化会改变翻译 / 罗马音换行，二者都要重测三行小歌词。
+        if (heightChanged) void nextTick(() => measureCompactNowHeight());
+        if (widthChanged) scheduleCompactMeasure();
       };
 
       onMounted(() => {
@@ -4300,6 +4396,11 @@ function createSidebarUI(env) {
       });
 
       onBeforeUnmount(() => {
+        sidebarDisposed = true;
+        if (compactMeasureTimer) {
+          clearTimeout(compactMeasureTimer);
+          compactMeasureTimer = 0;
+        }
         measureLyricsCompactHeight = () => {};
         if (resizeObserver) {
           resizeObserver.disconnect();
@@ -4329,10 +4430,13 @@ function createSidebarUI(env) {
       const tiny = computed(() => rootHeight.value > 0 && baseNowHeight.value < 300);
       // 按实测空间自动隐藏：收起状态的信息区高度 + 三行小歌词实际高度 > 当前 50% 可用高度时隐藏。
       // 这样独立窗口去掉标题条后能在默认尺寸下显示三行小歌词，而空间不足时仍会自动收起并上浮。
-      const lyricsAutoHidden = computed(() => {
-        if (rootHeight.value <= 0 || compactNowHeight.value <= 0) return false;
-        return baseNowHeight.value < compactNowHeight.value + stripNeedHeight.value;
-      });
+      const lyricsAutoHidden = computed(() =>
+        shouldAutoHideSmallLyrics(
+          baseNowHeight.value,
+          compactNowHeight.value,
+          stripNeedHeight.value,
+        ),
+      );
       const compactNow = computed(
         () => viewState.panel === "lyrics" || !settings.lyricsVisible || lyricsAutoHidden.value,
       );
@@ -4356,8 +4460,8 @@ function createSidebarUI(env) {
           void nextTick(() => measureCompactNowHeight());
         },
       );
-      const subsCompact = computed(
-        () => hasVisibleLyricSubs.value && rootHeight.value > 0 && baseNowHeight.value < 430,
+      const subsCompact = computed(() =>
+        shouldUseCompactLyricSubs(baseNowHeight.value, hasVisibleLyricSubs.value),
       );
       const coverSize = computed(() => {
         if (rootHeight.value <= 0) return 132;
@@ -4804,14 +4908,13 @@ export async function activateWindow(ctx) {
     }
     if (snap.lyric) {
       state.lyric = snap.lyric;
-      const lineCount = Array.isArray(snap.lyric.lines) ? snap.lyric.lines.length : 0;
+      const lyricLines = Array.isArray(snap.lyric.lines) ? snap.lyric.lines : [];
       const sig = [
         snap.lyric.trackId,
         snap.lyric.currentIndex,
         snap.lyric.isLoading,
         snap.lyric.tips,
-        lineCount,
-        snap.lyric.lines?.[0]?.text || "",
+        lyricLinesSignature(lyricLines),
       ].join("|");
       if (sig !== lastLyricSig) {
         lastLyricSig = sig;
@@ -5181,6 +5284,56 @@ let startupFitTimer = 0;
   let localPanelView = "";
   let localPanelViewAt = 0;
   const LOCAL_PANEL_HOLD_MS = 1500;
+  let applyingRemotePrefs = false;
+  let pendingRemotePanelView = "";
+  let remotePanelRecheckTimer = 0;
+  const clearRemotePanelRecheck = () => {
+    if (!remotePanelRecheckTimer) return;
+    clearTimeout(remotePanelRecheckTimer);
+    remotePanelRecheckTimer = 0;
+  };
+  const scheduleRemotePanelRecheck = () => {
+    if (remotePanelRecheckTimer || stopped || !localPanelView || !pendingRemotePanelView) return;
+    const wait = Math.max(20, localPanelViewAt + LOCAL_PANEL_HOLD_MS - Date.now() + 20);
+    remotePanelRecheckTimer = setTimeout(async () => {
+      remotePanelRecheckTimer = 0;
+      if (stopped || !localPanelView || !pendingRemotePanelView) return;
+      if (Date.now() - localPanelViewAt < LOCAL_PANEL_HOLD_MS) {
+        scheduleRemotePanelRecheck();
+        return;
+      }
+      let bridge = null;
+      try {
+        bridge = await ctx.storage?.get?.(BRIDGE_KEY);
+      } catch {
+        bridge = null;
+      }
+      if (stopped || !localPanelView) return;
+      const remote = bridge?.prefs
+        ? bridge.prefs.panelView === "lyrics"
+          ? "lyrics"
+          : "queue"
+        : pendingRemotePanelView;
+      if (remote === localPanelView) {
+        localPanelView = "";
+        pendingRemotePanelView = "";
+        return;
+      }
+      const remoteAt = Number(bridge?.updatedAt) || 0;
+      if (remoteAt && remoteAt < localPanelViewAt) return;
+      localPanelView = "";
+      pendingRemotePanelView = "";
+      if (settings.panelView !== remote) {
+        applyingRemotePrefs = true;
+        try {
+          settings.panelView = remote;
+        } finally {
+          applyingRemotePrefs = false;
+        }
+        lastRemotePrefsJson = JSON.stringify(settings);
+      }
+    }, wait);
+  };
   let edgeEnforced = false;
 
   /* ---- 停靠握手：发请求 → 主窗口恢复侧栏并写回 prefs.detached=false → 窗口收到确认后才隐藏 ---- */
@@ -5279,7 +5432,7 @@ let startupFitTimer = 0;
   /* ------------------------------------------------------------------ */
 
   let collapseSyncedFromRemote = false;
-  const applyRemotePrefs = (prefs) => {
+  const applyRemotePrefs = (prefs, bridgeMeta = null) => {
     if (!prefs || typeof prefs !== "object") return;
     const merged = normalizePrefs(prefs);
     if (!collapseSyncedFromRemote) {
@@ -5299,17 +5452,34 @@ let startupFitTimer = 0;
     }
     // 窄条状态由独立窗口持有并上报主窗口；忽略桥上还没更新的旧值，避免收起/展开来回翻转。
     merged.floatCollapsed = windowCollapsed.value;
-    // v2.6.7-beta.5：panelView 同理——本地刚改过时不接受桥里旧的 panelView（等回声追上来）。
+    // 只有本地操作才建立 panelView 持有；远程快照由 applyingRemotePrefs 标记，不能反向污染本地状态。
     if (localPanelView) {
       if (merged.panelView === localPanelView) {
         localPanelView = "";
+        pendingRemotePanelView = "";
+        clearRemotePanelRecheck();
       } else if (Date.now() - localPanelViewAt < LOCAL_PANEL_HOLD_MS) {
+        const remoteAt = Number(bridgeMeta?.updatedAt) || Date.now();
+        if (remoteAt >= localPanelViewAt) {
+          pendingRemotePanelView = merged.panelView;
+          scheduleRemotePanelRecheck();
+        }
         merged.panelView = localPanelView;
       } else {
         localPanelView = "";
+        pendingRemotePanelView = "";
+        clearRemotePanelRecheck();
       }
+    } else {
+      pendingRemotePanelView = "";
+      clearRemotePanelRecheck();
     }
-    Object.assign(settings, merged);
+    applyingRemotePrefs = true;
+    try {
+      Object.assign(settings, merged);
+    } finally {
+      applyingRemotePrefs = false;
+    }
     lastRemotePrefsJson = JSON.stringify(settings);
     applyWindowVisuals();
     // v2.6.7-beta.1：拖动接管期间（pointerdown → 松手结算），currentEdge / edgeState 由拖动逻辑自己维护，
@@ -5347,7 +5517,7 @@ let startupFitTimer = 0;
       if (!stopped && bridge && bridgeChanged) {
         lastBridgeSeq = bridgeSeq;
         lastBridgeUpdatedAt = bridgeUpdatedAt;
-        if (bridge.prefs) applyRemotePrefs(bridge.prefs);
+        if (bridge.prefs) applyRemotePrefs(bridge.prefs, bridge);
         if (typeof bridge.playMode === "string" && bridge.playMode) playMode.value = bridge.playMode;
         if (Array.isArray(bridge.queueList)) state.queueList = bridge.queueList;
         if (bridge.queueMeta && typeof bridge.queueMeta === "object") state.queueMeta = bridge.queueMeta;
@@ -5386,14 +5556,17 @@ let startupFitTimer = 0;
     { deep: true },
   );
 
-  // v2.6.7-beta.5：记录本窗口主动改的 panelView（本地 change → 记时间；applyRemotePrefs 合并前比对用）。
-  watch(
+  // 只记录本地主动改的 panelView；applyRemotePrefs 合并远程快照时必须同步屏蔽这个 watcher。
+  const stopPanelViewWatch = watch(
     () => settings.panelView,
     (value, oldValue) => {
-      if (value === oldValue) return;
+      if (value === oldValue || applyingRemotePrefs) return;
       localPanelView = value === "lyrics" ? "lyrics" : "queue";
       localPanelViewAt = Date.now();
+      pendingRemotePanelView = "";
+      clearRemotePanelRecheck();
     },
+    { flush: "sync" },
   );
 
   /* ------------------------------------------------------------------ */
@@ -5402,6 +5575,21 @@ let startupFitTimer = 0;
 
   let lastObserved = null;
   let lastCommitted = null;
+  let transitionPreview = null;
+  let dragSessionSeq = 0;
+  const rememberPreview = (bounds) => {
+    if (!bounds) return;
+    transitionPreview = {
+      x: Math.round(Number(bounds.x) || 0),
+      y: Math.round(Number(bounds.y) || 0),
+      width: Math.round(Number(bounds.width) || 0),
+      height: Math.round(Number(bounds.height) || 0),
+      at: Date.now(),
+    };
+  };
+  const clearPreview = () => {
+    transitionPreview = null;
+  };
 
   const getScreenArea = () => {
     const screen = window.screen;
@@ -5418,23 +5606,44 @@ let startupFitTimer = 0;
   const sameBounds = (a, b) =>
     Boolean(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
 
-  // Windows 在 125% 缩放下会把 setBounds 的宽高取整（48px 宽的窄条尤其明显）。
-  // 用“请求值 → 实际值 → 再请求”迭代到不动点，避免收起 / 展开或贴边时宽高清零后仍 ±1~4px 漂移；
-  // side 传入时每轮按实际宽度重新贴紧所选边缘（右边缘不会多出几像素）。
+  // Windows 在 125% 缩放下会把 setBounds 的宽高取整；某些值（如 270）请求后返回 271，
+  // 若直接把实际值回写会继续漂到 272。这里按目标误差反向修正请求值（例如 270 改请求 269），
+  // 找到能精确命中目标宽高的请求；找不到时返回误差最小的实际 bounds，绝不向单侧累积漂移。
   const resizeUntilStable = async (target, side = "") => {
     const area = getScreenArea();
-    let next = { ...target };
+    const targetWidth = Math.round(Number(target.width) || 0);
+    const targetHeight = Math.round(Number(target.height) || 0);
+    let request = {
+      ...target,
+      width: targetWidth,
+      height: targetHeight,
+    };
     let actual = null;
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      if (side === "left") next = { ...next, x: area.left };
-      else if (side === "right") next = { ...next, x: area.left + area.width - next.width };
-      const result = await resizeDetachedWindow(next);
+    let best = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (side === "left") request = { ...request, x: area.left };
+      else if (side === "right") request = { ...request, x: area.left + area.width - targetWidth };
+      const result = await resizeDetachedWindow(request);
       actual = result || toWindowBounds(await ctx.window?.getBounds?.());
       if (!actual) break;
-      if (actual.width === next.width && actual.height === next.height) break;
-      next = { ...next, width: actual.width, height: actual.height };
+      const score = Math.abs(actual.width - targetWidth) + Math.abs(actual.height - targetHeight);
+      if (score < bestScore) {
+        best = { ...actual };
+        bestScore = score;
+      }
+      if (score === 0) return actual;
+      const nextRequest = { ...request };
+      if (actual.width !== targetWidth) {
+        nextRequest.width = Math.max(4, request.width + Math.sign(targetWidth - actual.width));
+      }
+      if (actual.height !== targetHeight) {
+        nextRequest.height = Math.max(4, request.height + Math.sign(targetHeight - actual.height));
+      }
+      if (nextRequest.width === request.width && nextRequest.height === request.height) break;
+      request = nextRequest;
     }
-    return actual;
+    return best || actual;
   };
 
   const splitEdge = (edge) => String(edge || "").split(/[+,\s]+/).filter(Boolean);
@@ -5590,6 +5799,7 @@ let startupFitTimer = 0;
           x = Math.round(from.x + (tx - from.x) * eased);
           y = Math.round(from.y + (ty - from.y) * eased);
         }
+        rememberPreview({ x, y, width, height });
         try {
           // 不 await：每帧不等 IPC 回包，帧率交给 rAF；显式带宽高避免 125% 缩放下用上一帧舍入值回写。
           void ctx.window?.move?.({ x, y, width, height });
@@ -5612,7 +5822,9 @@ let startupFitTimer = 0;
     const side = hasHorizontalEdge(edge) ? edge : "";
     if (prefersReducedMotion()) {
       const stable = await resizeUntilStable(target, side);
-      return stable || toWindowBounds(await ctx.window?.getBounds?.());
+      const actual = stable || toWindowBounds(await ctx.window?.getBounds?.());
+      if (actual) clearPreview();
+      return actual;
     }
     const token = ++snapAnimToken;
     snapAnimating = true;
@@ -5622,7 +5834,9 @@ let startupFitTimer = 0;
       if (token !== snapAnimToken) return null;
       const stable = await resizeUntilStable(target, side);
       if (token !== snapAnimToken) return null;
-      return stable || toWindowBounds(await ctx.window?.getBounds?.());
+      const actual = stable || toWindowBounds(await ctx.window?.getBounds?.());
+      if (actual) clearPreview();
+      return actual;
     } finally {
       if (token === snapAnimToken) snapAnimating = false;
     }
@@ -5646,6 +5860,8 @@ let startupFitTimer = 0;
   let interactionPointerId = null;
   let afterInteractionTimer = 0;
   let fittingToWorkArea = false;
+  let boundsBusy = false;
+  let snapshotBusy = false;
   // v2.6.7-beta.1：窗口拖动全部由插件自己驱动（不走宿主 drag.bind）——宿主拖动会话把窗口尺寸锁在按下时的
   // origin 并全程沿用：贴边（满高 816）拖离时像硬板，未贴边靠近边缘也只能松手后才吸附。
   // 现在拖动中实时判定吸附区：靠近 / 拖离都在当帧切换；贴边宽度取设置里的「侧栏宽度」。
@@ -5697,16 +5913,20 @@ let startupFitTimer = 0;
       return;
     }
     const had = pointerInteraction;
-    const wasWinDrag = Boolean(winDrag);
-    const dragMoved = wasWinDrag ? Boolean(winDrag.moved) : false;
+    const finishedSession = winDrag;
+    const wasWinDrag = Boolean(finishedSession);
+    const dragMoved = wasWinDrag ? Boolean(finishedSession.moved) : false;
     endWindowDrag();
     pointerInteraction = 0;
     interactionPointerId = null;
     clearInteractionListeners();
     if (wasWinDrag) {
       // v2.6.7-beta.1：拖动由插件自己接管（没有宿主拖动会话要收尾），松手立即收尾并广播，不等 260ms。
-      if (dragMoved && had && !stopped) void finishWindowDrag();
-      else dragEdgeOwned = false;
+      if (dragMoved && had && !stopped) void finishWindowDrag(finishedSession);
+      else {
+        dragEdgeOwned = false;
+        clearPreview();
+      }
       return;
     }
     if (!had || stopped) return;
@@ -5746,8 +5966,7 @@ let startupFitTimer = 0;
     Math.min(roundTo4(restoreBounds.height), Math.max(FLOAT_MIN_HEIGHT, Math.floor(area.height / 4) * 4));
 
   // 贴边时宽度统一用设置里的「侧栏宽度」（260–440）；未贴边时窗口大小自由。
-  const snapWidthValue = () =>
-    clamp(roundTo4(Number(settings.width) || FLOAT_MIN_WIDTH), FLOAT_MIN_WIDTH, FLOAT_MAX_WIDTH);
+  const snapWidthValue = () => snapWidthForSettings(settings.width);
 
   function endWindowDrag() {
     if (!winDrag) return;
@@ -5755,39 +5974,48 @@ let startupFitTimer = 0;
     winDrag = null;
   }
 
-  const finishWindowDrag = async () => {
+  const finishWindowDrag = async (session = null) => {
+    const token = session?.token ?? dragSessionSeq;
     try {
       // v2.6.7-beta.2：吸附 / 拖离的过渡可能还在跑，先等它收尾（最多 ~0.7s）再读实际 bounds
       for (let i = 0; i < 44 && snapAnimating; i += 1) {
+        if (dragSessionSeq !== token) return;
         await new Promise((resolve) => setTimeout(resolve, 16));
       }
+      if (dragSessionSeq !== token) return;
       const actual = toWindowBounds(await ctx.window?.getBounds?.()) || lastCommitted;
+      if (dragSessionSeq !== token) return;
       if (actual) {
         lastObserved = { ...actual };
         lastCommitted = { ...actual };
+        clearPreview();
         broadcastBounds(actual, normalizeFloatEdge(currentEdge));
       }
     } catch {
       /* ignore */
     } finally {
-      dragEdgeOwned = false;
+      if (dragSessionSeq === token) dragEdgeOwned = false;
     }
   };
 
   // v2.6.7-beta.2：吸附 / 拖离 / 换边的几何变化播 260ms easeOutCubic 过渡（x / y / width / height 同时插值），
   // 与 v2.6.2 贴边吸入同一手感；过渡中再次跨阈值会取消当前过渡并从中途的实际 bounds 接续。
   const runDragTransition = async (to, edge) => {
+    const dragSession = winDrag;
     cancelSnapAnimation();
     const token = ++snapAnimToken;
     snapAnimating = true;
     snapStartedAt = Date.now();
-    if (winDrag) winDrag.transitioning = true;
+    if (dragSession) dragSession.transitioning = true;
     try {
       const from = toWindowBounds(await ctx.window?.getBounds?.());
       // 拖离（自由目标）时 live 每帧给出最新候选 x/y → 过渡期间位置实时跟指针；进入吸附时目标固定。
       const live = hasHorizontalEdge(edge)
         ? null
-        : () => (winDrag && winDrag.liveTarget ? { ...winDrag.liveTarget, anchor: winDrag.leaveFrom } : null);
+        : () =>
+            dragSession && dragSession.liveTarget
+              ? { ...dragSession.liveTarget, anchor: dragSession.leaveFrom }
+              : null;
       if (from && !sameBounds(from, to)) await animateWindowBounds(from, to, 260, token, live);
       if (token !== snapAnimToken) return;
       if (hasHorizontalEdge(edge)) {
@@ -5795,19 +6023,21 @@ let startupFitTimer = 0;
         await resizeUntilStable(to, edge);
       } else {
         // 自由尺寸不迭代：125% 缩放下对自由宽高的迭代会越取整越大（296 → 298 → 301 → 305），只做一次收尾 move
-        const lt = winDrag && winDrag.liveTarget ? winDrag.liveTarget : null;
+        const lt = dragSession && dragSession.liveTarget ? dragSession.liveTarget : null;
         await ctx.window?.move?.(lt ? { ...to, x: lt.x, y: lt.y } : to);
       }
       if (token !== snapAnimToken) return;
       const actual = toWindowBounds(await ctx.window?.getBounds?.());
+      if (token !== snapAnimToken) return;
       if (actual) {
         lastObserved = { ...actual };
         lastCommitted = { ...actual };
+        clearPreview();
       }
     } finally {
       if (token === snapAnimToken) {
         snapAnimating = false;
-        if (winDrag) winDrag.transitioning = false;
+        if (winDrag === dragSession) winDrag.transitioning = false;
       }
     }
   };
@@ -5843,6 +6073,7 @@ let startupFitTimer = 0;
           winDrag.liveTarget = { x: cx, y: cy };
         } else {
           restoreBounds = { ...restoreBounds, x: cx, y: cy, width: fw, height: fh };
+          rememberPreview({ x: cx, y: cy, width: fw, height: fh });
           void ctx.window?.move?.({ x: cx, y: cy, width: fw, height: fh });
         }
       }
@@ -5879,7 +6110,16 @@ let startupFitTimer = 0;
   // 窗口拖动接管：返回 true 表示这次 pointerdown 由插件处理（调用方要阻止它继续冒泡到宿主 drag.bind）。
   function beginWindowDrag(event) {
     if (windowCollapsed.value) return false;
-    const start = lastCommitted ? { ...lastCommitted } : null;
+    const recentPreview =
+      transitionPreview && Date.now() - transitionPreview.at < 1000
+        ? {
+            x: transitionPreview.x,
+            y: transitionPreview.y,
+            width: transitionPreview.width,
+            height: transitionPreview.height,
+          }
+        : null;
+    const start = recentPreview || (lastCommitted ? { ...lastCommitted } : null);
     if (!start) return false;
     const sx = Number(event?.screenX);
     const sy = Number(event?.screenY);
@@ -5889,6 +6129,7 @@ let startupFitTimer = 0;
     const area = getScreenArea();
     const fw = restoreWidthValue();
     winDrag = {
+      token: ++dragSessionSeq,
       pointerId: event?.pointerId ?? null,
       startX: sx,
       startY: sy,
@@ -5982,6 +6223,7 @@ let startupFitTimer = 0;
       restoreBounds = applyFloatSettleActual(restoreBounds, edge, actual);
       lastObserved = { ...actual };
       lastCommitted = { ...actual };
+      clearPreview();
       broadcastBounds(actual, edge);
     } catch {
       /* ignore */
@@ -5991,7 +6233,17 @@ let startupFitTimer = 0;
   async function pollBounds() {
     // 兜底：极端情况下（IPC 挂起等）动画标志卡住超过 2.5s 时自动解除，恢复位置轮询。
     if (snapAnimating && Date.now() - snapStartedAt > 2500) snapAnimating = false;
-    if (stopped || snapAnimating || pointerInteraction || afterInteractionTimer || !ctx.window?.getBounds) return;
+    if (
+      boundsBusy ||
+      stopped ||
+      snapAnimating ||
+      pointerInteraction ||
+      afterInteractionTimer ||
+      !ctx.window?.getBounds
+    ) {
+      return;
+    }
+    boundsBusy = true;
     try {
       const bounds = await ctx.window.getBounds();
       if (!bounds || stopped) return;
@@ -6006,10 +6258,7 @@ let startupFitTimer = 0;
       const needsSnapLayout = floatNeedsSnapLayout(bounds, area, snappedSide, widthForSnap);
       const needsFit =
         needsSnapLayout ||
-        (!snappedSide &&
-          (bounds.height > area.height ||
-            (!windowCollapsed.value && bounds.width > area.width) ||
-            windowCollapsed.value));
+        (!snappedSide && floatNeedsWorkAreaFit(bounds, area, windowCollapsed.value));
       if (needsFit && !fittingToWorkArea) {
         lastObserved = { ...bounds };
         await fitWindowToWorkArea();
@@ -6029,6 +6278,8 @@ let startupFitTimer = 0;
       }, 320);
     } catch {
       /* ignore */
+    } finally {
+      boundsBusy = false;
     }
   }
 
@@ -6061,6 +6312,7 @@ let startupFitTimer = 0;
       if (!after) return; // 被新的展开 / 拖拽打断
       lastObserved = { ...after };
       lastCommitted = { ...after };
+      clearPreview();
       return;
     }
     if (!windowCollapsed.value) return;
@@ -6087,6 +6339,7 @@ let startupFitTimer = 0;
     if (actual) {
       lastObserved = { ...actual };
       lastCommitted = { ...actual };
+      clearPreview();
       broadcastBounds(actual, normalizeFloatEdge(currentEdge));
     } else if (!stopped) {
       if (afterInteractionTimer) clearTimeout(afterInteractionTimer);
@@ -6099,7 +6352,17 @@ let startupFitTimer = 0;
 
   /* ---- 启动 / 恢复时把超出当前工作区的高度收回工作区，避免窗口天生上下顶满 ---- */
   async function fitWindowToWorkArea() {
-    if (stopped || pointerInteraction || afterInteractionTimer || fittingToWorkArea) return;
+    if (
+      !canRunWindowWorkAreaFit({
+        stopped,
+        pointerInteraction,
+        afterInteractionTimer,
+        fittingToWorkArea,
+        snapAnimating,
+      })
+    ) {
+      return;
+    }
     fittingToWorkArea = true;
     try {
       const before = toWindowBounds(await ctx.window?.getBounds?.());
@@ -6119,12 +6382,14 @@ let startupFitTimer = 0;
         if (!needs) {
           lastObserved = { ...before };
           lastCommitted = { ...before };
+          clearPreview();
           return;
         }
         const after = await resizeUntilStable(target, side);
         const actual = after || toWindowBounds(await ctx.window?.getBounds?.()) || before;
         lastObserved = { ...actual };
         lastCommitted = { ...actual };
+        clearPreview();
         broadcastBounds(actual, snappedSide);
         return;
       }
@@ -6149,6 +6414,7 @@ let startupFitTimer = 0;
         restoreBounds = { ...restoreBounds, x: before.x, y: before.y };
         lastObserved = { ...before };
         lastCommitted = { ...before };
+        clearPreview();
         return;
       }
       const after = await resizeUntilStable(next);
@@ -6161,6 +6427,7 @@ let startupFitTimer = 0;
       };
       lastObserved = { ...actual };
       lastCommitted = { ...actual };
+      clearPreview();
       broadcastBounds(actual, "");
     } finally {
       fittingToWorkArea = false;
@@ -6168,12 +6435,15 @@ let startupFitTimer = 0;
   }
 
   async function refreshSnapshot() {
-    if (stopped) return;
+    if (stopped || snapshotBusy) return;
+    snapshotBusy = true;
     try {
       const snap = await window.electron.miniPlayer.getSnapshot();
       if (!stopped) applySnapshot(snap);
     } catch (error) {
       console.warn("[echo-right-sidebar] 独立窗口读取播放快照失败", error);
+    } finally {
+      snapshotBusy = false;
     }
   }
 
@@ -6427,6 +6697,9 @@ let startupFitTimer = 0;
   const cleanup = () => {
     if (stopped) return;
     stopped = true;
+    endWindowDrag();
+    clearPreview();
+    clearRemotePanelRecheck();
     clearInterval(pollTimer);
     clearInterval(tickTimer);
     clearTimeout(settleTimer);
@@ -6453,6 +6726,11 @@ let startupFitTimer = 0;
     }
     try {
       stopSettingsWatch?.();
+    } catch {
+      /* ignore */
+    }
+    try {
+      stopPanelViewWatch?.();
     } catch {
       /* ignore */
     }

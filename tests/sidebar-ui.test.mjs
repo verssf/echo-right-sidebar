@@ -29,6 +29,11 @@ import {
   LYRICS_TEXT_ALIGN_OPTIONS,
   parseLyricRoleTag,
   buildDuetLayout,
+  resolveVisibleLyricIndex,
+  shouldAutoHideSmallLyrics,
+  canRunWindowWorkAreaFit,
+  computeVirtualLyricTarget,
+  shouldUseCompactLyricSubs,
 } from "../src/sidebar-ui.js";
 
 test("normalizePrefs：空值返回一份独立默认值", () => {
@@ -488,4 +493,54 @@ test("队列跟随：上一首仍完整可见时才自动跟随切歌", () => {
   assert.equal(shouldFollowActiveChange(20, 21, 0, 540), false);
   assert.equal(shouldFollowActiveChange(2, -1, 0, 540), false);
   assert.equal(shouldFollowActiveChange(2, Number.NaN, 0, 540), false);
+});
+
+test("对唱歌词隐藏行：原始行号映射到下一行可见行，末尾回落到上一行", () => {
+  const hidden = [true, false, false, true, false];
+  assert.equal(resolveVisibleLyricIndex(hidden, 0), 1);
+  assert.equal(resolveVisibleLyricIndex(hidden, 1), 1);
+  assert.equal(resolveVisibleLyricIndex(hidden, 2), 2);
+  assert.equal(resolveVisibleLyricIndex(hidden, 3), 4);
+  assert.equal(resolveVisibleLyricIndex(hidden, 4), 4);
+  assert.equal(resolveVisibleLyricIndex([true, true], 0), -1);
+  assert.equal(resolveVisibleLyricIndex([], 3), 3);
+  assert.equal(resolveVisibleLyricIndex([false, false], -5), 0);
+  assert.equal(resolveVisibleLyricIndex([false, false], 99), 1);
+});
+
+test("三行小歌词自动隐藏：800px 高度收紧顶部间距后 317+82 可以显示", () => {
+  assert.equal(shouldAutoHideSmallLyrics(400, 317, 82), false);
+  assert.equal(shouldAutoHideSmallLyrics(400, 323, 82), true);
+  assert.equal(shouldAutoHideSmallLyrics(409, 317, 82), false);
+  assert.equal(shouldAutoHideSmallLyrics(0, 317, 82), false);
+  assert.equal(shouldAutoHideSmallLyrics(400, 0, 82), false);
+});
+
+test("可见性恢复适配：动画中的贴边过渡不应被 fit 并发打断", () => {
+  assert.equal(canRunWindowWorkAreaFit({}), true);
+  assert.equal(canRunWindowWorkAreaFit({ stopped: true }), false);
+  assert.equal(canRunWindowWorkAreaFit({ pointerInteraction: 1 }), false);
+  assert.equal(canRunWindowWorkAreaFit({ afterInteractionTimer: -1 }), false);
+  assert.equal(canRunWindowWorkAreaFit({ fittingToWorkArea: true }), false);
+  assert.equal(canRunWindowWorkAreaFit({ snapAnimating: true }), false);
+});
+
+test("虚拟歌词居中：隐藏角色行应映射到相邻可见行并使用其行高", () => {
+  const layout = {
+    tops: [0, 0, 30, 60, 90],
+    heights: [0, 30, 30, 0, 30],
+  };
+  const hidden = [true, false, false, true, false];
+  assert.equal(computeVirtualLyricTarget(layout, 0, hidden, 400, 200), 15);
+  assert.equal(computeVirtualLyricTarget(layout, 1, hidden, 400, 200), 15);
+  assert.equal(computeVirtualLyricTarget(layout, 3, hidden, 400, 200), 105);
+  assert.equal(computeVirtualLyricTarget(layout, 99, hidden, 400, 200), 105);
+  assert.equal(computeVirtualLyricTarget({ tops: [0], heights: [0] }, 0, [true], 400, 200), null);
+});
+
+test("带翻译或罗马音且紧凑布局时，副歌词只保留单行以保住三行小歌词", () => {
+  assert.equal(shouldUseCompactLyricSubs(400, true), true);
+  assert.equal(shouldUseCompactLyricSubs(440, true), true);
+  assert.equal(shouldUseCompactLyricSubs(480, true), false);
+  assert.equal(shouldUseCompactLyricSubs(400, false), false);
 });

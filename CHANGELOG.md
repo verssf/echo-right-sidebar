@@ -2,6 +2,39 @@
 
 右侧播放栏插件 `echo-right-sidebar` 的版本记录。完整发布页见 [GitHub Releases](https://github.com/verssf/echo-right-sidebar/releases)；v2.2.0 及以前的记录见历史 Release。
 
+## v2.8.0-beta.3 — 2027-01-01
+
+> 按 2027-01-01 全面排查结果修复 11 项；v2.8.0-beta.3 已作为 GitHub Pre-release 发布。
+
+- **官方源隔离（发布流程）**：`v250-test/publish.mjs` 的 beta 版本默认改发 `beta` 分支并明确拒绝 `--branch main`；正式版仍发 `main`。`verify-remote.mjs` 按对应分支校验，`release-common.test.mjs` 覆盖该策略。官方源读取 `main` HEAD；远端 `main` 已用非 force 新提交恢复正式版 2.7.0，后续 beta 只进入 `beta` 分支与 Pre-release，不再直接暴露给普通用户。
+- **离屏自由窗口**：`floatNeedsWorkAreaFit` 把 x/y 越界、宽高越界纳入 450ms `pollBounds` 的适配条件，保留多显示器与收窄条兜底。
+- **长翻译 / 罗马音自动隐藏**：`subsCompact` 阈值对齐 squeezed 区间（<480px 上半区），squeezed 且 compact 时副歌词单行省略；避免长副歌词把三行小歌词推入自动隐藏。
+- **虚拟歌词对唱行**：新增 `computeVirtualLyricTarget`，虚拟面板也先把隐藏角色行映射到相邻可见行，再用该行实际 tops/heights 居中。
+- **可见性恢复竞态**：新增 `canRunWindowWorkAreaFit`，`fitWindowToWorkArea` 在 `snapAnimating` 等状态下拒绝并发执行，避免与拖拽/贴边过渡抢占窗口几何。
+- **清理遗漏**：独立窗口 cleanup 调用 `endWindowDrag()` 并清理过渡预览，移除残留 `pointermove` 监听。
+- **截图与文档**：重拍 `detached-window.png`、`detached-sidebar.png`、`detached-rail.png` 为当前 beta.3 实机界面；README 修正平台验证表述；`docs/DEVELOPMENT.md` 更新官方源隔离、版本、基线；`docs/USAGE.md` 说明紧凑副歌词单行省略。
+- **插件元数据**：manifest/package 描述收敛为短句，manifest 与 `echo-plugins.json` 标签同步 GitHub Topics；删除冗长描述与泛标签。
+- **测试**：三份插件测试 **86/86** 通过，`build --check` **82 个共享导出**；`v250-test/release-common.test.mjs` 1/1 通过。远端 `main` 已恢复 2.7.0 且保持 Latest，本版在独立 `beta` 分支发布为 Pre-release。
+
+## v2.8.0-beta.2 — 2027-01-01
+
+> 基于 v2.8.0-beta.1 的三行小歌词布局修复，以 GitHub Pre-release 发布，不升为正式版。
+
+- 修复主窗口在 800px 内容区高度、无翻译 / 罗马音时三行小歌词被自动隐藏：此前 squeezed 顶部间距 16px，上半区 400px 下内容高度 323px + 三行歌词 82px = 405px，超出 5px 触发自动隐藏。现在 `squeezed` 且未启用 `ers-subs-compact` 时把顶部间距收到 10px，内容高度降为 317px，317 + 82 = 399px ≤ 400px，三行小歌词保留，上半区仍为 50%。
+- 自动隐藏判定抽成共享纯函数 `shouldAutoHideSmallLyrics(baseNowHeight, compactNowHeight, stripNeedHeight)`，补充边界测试；带翻译 / 罗马音时仍沿用既有紧凑布局规则。
+- 验证：`build --check` 78 个共享导出；三份测试 **82/82** 通过。实机：主窗口精确 800px 高度下 `nowHeight=400`、`stripClass=ers-strip-wrap`、`stripHeight=78`、`actionsBottom=399`；独立窗口 260×816 同样显示三行小歌词。
+
+## v2.8.0-beta.1 — 2027-01-01
+
+> 基于正式版 v2.7.0 的下一版本测试版；以 GitHub Pre-release 发布，不升为正式版。
+
+- 独立窗口拖动：拖离边缘后仍在 260ms 过渡中松手时，继续按松手时的最新指针位置完成收尾，不再回跳到刚越过阈值的位置；快速松手后再次抓住窗口使用当前过渡预览几何，并用拖拽会话代次防止旧 `finishWindowDrag` 清除新拖拽状态。
+- 贴边宽度：贴边目标宽度严格取设置里的「侧栏宽度」（260–440，2px 步进），不再主动 `roundTo4` 把 270 改成 272；125% DPI 下由 `resizeUntilStable` 按误差反向修正请求值，找不到精确命中值时保留误差最小结果，不向单侧漂移。
+- 对唱歌词：非虚拟完整歌词面板按 `data-ers-lyric-index` 查找实际渲染行，单独角色标记隐藏后不再导致自动居中 / 键盘选行错位或末尾不滚动；新增 `resolveVisibleLyricIndex` 纯函数回归测试。
+- 面板同步：`panelView` 的本地持有只记录真实本地操作，远程桥快照应用期间同步屏蔽 watcher；被暂时压下的远程 `panelView` 在持有期结束后重新核对，不会丢失；清理时同时停止本地 panel watcher 与重核定时器。
+- 歌词布局与窗口同步：根元素宽度变化时防抖重测三行小歌词高度；独立窗口歌词快照签名纳入翻译 / 罗马音内容；`refreshSnapshot()` 与 `pollBounds()` 增加 in-flight 并发保护。
+- 验证：`node src/build.mjs --check` 通过（77 个共享导出）；三份测试 **80/80** 通过；实机确认拖离松手 `x=1032`（不再回到 `1122`）、270px 贴边实测 270px、快速再抓连续跟手、远程 `queue → lyrics → queue` 与旧桥回声均正常。实机记录见 `RELEASE_NOTES-v2.8.0-beta.1.md`。
+
 ## v2.7.0 — 2026-12-31
 
 > 本版本把 v2.6.3 之后的所有改动合并为正式版（含 v2.6.4–v2.6.6 与 v2.6.7-beta.1～beta.7 的全部修复 / 功能；beta 的逐条过程记录保留在下方）。正式版自本版起使用 X.Y.Z 版本号，后续迭代只作为下一版本的 beta。

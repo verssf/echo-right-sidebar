@@ -1,7 +1,7 @@
 {
   "id": "echo-right-sidebar",
   "name": "右侧播放栏",
-  "version": "2.7.0",
+  "version": "2.8.0-beta.3",
   "description": "EchoMusic 右侧播放栏插件：歌词翻译 / 罗马音、队列管理、主题外观与可贴边独立窗口。",
   "author": "verssf",
   "icon": "icon.svg",

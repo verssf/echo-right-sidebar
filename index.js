@@ -435,6 +435,10 @@ const clampFloatToArea = (bounds, area) => ({
 const floatRestoreWidth = (restoreBounds) =>
   clamp(roundTo4(restoreBounds.width), FLOAT_MIN_WIDTH, FLOAT_MAX_WIDTH);
 
+// 贴边宽度严格取设置值（260–440，设置滑块为 2px 步进）；不在这里主动做 4px 取整。
+const snapWidthForSettings = (value) =>
+  clamp(Math.round(Number(value) || WIDTH_MIN), WIDTH_MIN, WIDTH_MAX);
+
 // 主窗口保存的 floatBounds 始终是未贴边恢复几何（展开宽度；贴边时 x 记在贴边位置，y / 高度仍是未贴边值）。
 // 贴边时真实窗口是满高侧边栏，不能把满高 / 全宽尺寸写回，否则离开边缘或重启后回不到用户原来的大小。
 const persistFloatBounds = ({ bounds, edge, restoreBounds, area }) => {
@@ -549,6 +553,26 @@ const floatNeedsSnapLayout = (bounds, area, side, width) => {
     Math.abs(bounds.x - target.x) > 1
   );
 };
+
+const floatNeedsWorkAreaFit = (bounds, area, collapsed = false) => {
+  if (!bounds || !area) return false;
+  if (collapsed) return true;
+  return (
+    bounds.width > area.width + 1 ||
+    bounds.height > area.height + 1 ||
+    bounds.x < area.left - 1 ||
+    bounds.y < area.top - 1 ||
+    bounds.x + bounds.width > area.left + area.width + 1 ||
+    bounds.y + bounds.height > area.top + area.height + 1
+  );
+};
+
+const canRunWindowWorkAreaFit = (state = {}) =>
+  !state.stopped &&
+  !state.pointerInteraction &&
+  !state.afterInteractionTimer &&
+  !state.fittingToWorkArea &&
+  !state.snapAnimating;
 
 // 未贴边窗口超出工作区时收回工作区（fitWindowToWorkArea 的纯几何部分）。
 // collapsed=true 表示异常状态下仍是窄条却没有贴边，先按展开宽度处理。
@@ -870,6 +894,53 @@ const buildDuetLayout = (lines) => {
   });
   return { duet: true, lines: out, sides: { left: soloOrder[0], right: soloOrder[1] } };
 };
+
+/**
+ * 把歌词原始行号映射到实际渲染的可见行号：单独成行的角色标记会被对唱布局隐藏，
+ * 不能再用原始行号直接索引 DOM 节点。隐藏行优先落到下一条可见行，末尾则回落到上一条。
+ */
+const resolveVisibleLyricIndex = (hiddenFlags, targetIndex) => {
+  const hidden = Array.isArray(hiddenFlags) ? hiddenFlags : [];
+  if (hidden.length === 0) return Math.max(0, Math.floor(Number(targetIndex) || 0));
+  const count = hidden.length;
+  const index = clamp(Math.floor(Number(targetIndex) || 0), 0, count - 1);
+  if (!hidden[index]) return index;
+  for (let next = index + 1; next < count; next += 1) {
+    if (!hidden[next]) return next;
+  }
+  for (let previous = index - 1; previous >= 0; previous -= 1) {
+    if (!hidden[previous]) return previous;
+  }
+  return -1;
+};
+
+const computeVirtualLyricTarget = (
+  layout,
+  targetIndex,
+  hiddenFlags = [],
+  viewportHeight = 0,
+  pad = 0,
+) => {
+  const visibleIndex = resolveVisibleLyricIndex(hiddenFlags, targetIndex);
+  if (visibleIndex < 0) return null;
+  const tops = Array.isArray(layout?.tops) ? layout.tops : [];
+  const heights = Array.isArray(layout?.heights) ? layout.heights : [];
+  const top = Number(tops[visibleIndex]) || 0;
+  const height = Number(heights[visibleIndex]) || 0;
+  return Math.max(
+    0,
+    (Number(pad) || 0) + top - ((Number(viewportHeight) || 0) - height) / 2,
+  );
+};
+
+/** 三行小歌词按上半区实际可用高度决定是否自动隐藏；0 表示尚未测量完成。 */
+const shouldAutoHideSmallLyrics = (baseNowHeight, compactNowHeight, stripNeedHeight) =>
+  baseNowHeight > 0 &&
+  compactNowHeight > 0 &&
+  baseNowHeight < compactNowHeight + stripNeedHeight;
+
+const shouldUseCompactLyricSubs = (baseNowHeight, hasVisibleSubs) =>
+  Boolean(hasVisibleSubs) && Number(baseNowHeight) > 0 && Number(baseNowHeight) < 480;
 
 /** 队列某一行在可视区是否完整可见（与“回到正在播放”按钮的显示条件一致）。 */
 const isQueueRowFullyVisible = (position, scrollTop, viewportHeight) => {
@@ -1664,18 +1735,26 @@ function createSidebarUI(env) {
         const count = lines.value.length;
         if (!count) return;
         const targetIndex = index < 0 ? 0 : Math.min(index, count - 1);
+        const hiddenFlags = duetActive.value
+          ? duetLayout.value.lines.map((line) => Boolean(line.hidden))
+          : [];
         let target;
         if (isVirtualPanel.value) {
           // 虚拟模式只渲染可视区附近的行，用缓存 / 估算的行高计算目标位置。
-          const layout = lineLayout.value;
-          const nodeHeight = layout.heights[targetIndex] || 0;
-          target = Math.max(
-            0,
-            viewportPad.value + layout.tops[targetIndex] - (el.clientHeight - nodeHeight) / 2,
+          target = computeVirtualLyricTarget(
+            lineLayout.value,
+            targetIndex,
+            hiddenFlags,
+            el.clientHeight,
+            viewportPad.value,
           );
+          if (target === null) return;
         } else {
-          const nodes = el.querySelectorAll(".ers-lyric-line");
-          const node = nodes[targetIndex];
+          const renderedIndex = resolveVisibleLyricIndex(hiddenFlags, targetIndex);
+          const node =
+            renderedIndex >= 0
+              ? el.querySelector(`.ers-lyric-line[data-ers-lyric-index="${renderedIndex}"]`)
+              : null;
           if (!node) return;
           // 顶部留白由 measure() 写入 viewportPad，但 DOM 要等下一次渲染才生效。
           // 同一微任务里先 measure() 再量 offsetTop 会读到旧留白，高亮句会偏出一截；
@@ -4223,6 +4302,7 @@ function createSidebarUI(env) {
     setup() {
       const rootEl = ref(null);
       const rootHeight = ref(0);
+      const rootWidth = ref(0);
       // 歌词视图下收起小歌词后的信息区高度（px），用于高度过渡动画。
       const compactNowHeight = ref(0);
       // 三行小歌词（含翻译 / 罗马音与自身外边距）需要的高度，用于按实际空间判断是否自动隐藏。
@@ -4236,6 +4316,8 @@ function createSidebarUI(env) {
       const railCoverSrc = computed(() => (railCoverFallback.value ? railCoverRaw.value : railCover.value));
       const railPlaying = computed(() => Boolean(ctx.player.isPlaying?.value));
       let resizeObserver = null;
+      let compactMeasureTimer = 0;
+      let sidebarDisposed = false;
 
       watch(railCover, () => {
         railCoverFailed.value = false;
@@ -4243,6 +4325,7 @@ function createSidebarUI(env) {
       });
 
       const measureCompactNowHeight = () => {
+        if (sidebarDisposed) return;
         const aside = rootEl.value;
         if (!aside) return;
         const now = aside.querySelector(".ers-now");
@@ -4273,14 +4356,27 @@ function createSidebarUI(env) {
       };
       measureLyricsCompactHeight = measureCompactNowHeight;
 
+      const scheduleCompactMeasure = (delay = 60) => {
+        if (sidebarDisposed) return;
+        if (compactMeasureTimer) clearTimeout(compactMeasureTimer);
+        compactMeasureTimer = setTimeout(() => {
+          compactMeasureTimer = 0;
+          measureCompactNowHeight();
+        }, delay);
+      };
+
       const measureRoot = () => {
         const el = rootEl.value;
-        if (el && el.clientHeight > 0) {
-          const changed = rootHeight.value !== el.clientHeight;
-          rootHeight.value = el.clientHeight;
-          // 侧栏高度变化会改变封面等元素尺寸，歌词视图下需重新量一次紧凑高度。
-          if (changed) void nextTick(() => measureCompactNowHeight());
-        }
+        if (!el || el.clientHeight <= 0) return;
+        const nextHeight = el.clientHeight;
+        const nextWidth = el.clientWidth;
+        const heightChanged = rootHeight.value !== nextHeight;
+        const widthChanged = rootWidth.value !== nextWidth;
+        rootHeight.value = nextHeight;
+        rootWidth.value = nextWidth;
+        // 高度变化会改变封面等元素尺寸；宽度变化会改变翻译 / 罗马音换行，二者都要重测三行小歌词。
+        if (heightChanged) void nextTick(() => measureCompactNowHeight());
+        if (widthChanged) scheduleCompactMeasure();
       };
 
       onMounted(() => {
@@ -4300,6 +4396,11 @@ function createSidebarUI(env) {
       });
 
       onBeforeUnmount(() => {
+        sidebarDisposed = true;
+        if (compactMeasureTimer) {
+          clearTimeout(compactMeasureTimer);
+          compactMeasureTimer = 0;
+        }
         measureLyricsCompactHeight = () => {};
         if (resizeObserver) {
           resizeObserver.disconnect();
@@ -4329,10 +4430,13 @@ function createSidebarUI(env) {
       const tiny = computed(() => rootHeight.value > 0 && baseNowHeight.value < 300);
       // 按实测空间自动隐藏：收起状态的信息区高度 + 三行小歌词实际高度 > 当前 50% 可用高度时隐藏。
       // 这样独立窗口去掉标题条后能在默认尺寸下显示三行小歌词，而空间不足时仍会自动收起并上浮。
-      const lyricsAutoHidden = computed(() => {
-        if (rootHeight.value <= 0 || compactNowHeight.value <= 0) return false;
-        return baseNowHeight.value < compactNowHeight.value + stripNeedHeight.value;
-      });
+      const lyricsAutoHidden = computed(() =>
+        shouldAutoHideSmallLyrics(
+          baseNowHeight.value,
+          compactNowHeight.value,
+          stripNeedHeight.value,
+        ),
+      );
       const compactNow = computed(
         () => viewState.panel === "lyrics" || !settings.lyricsVisible || lyricsAutoHidden.value,
       );
@@ -4356,8 +4460,8 @@ function createSidebarUI(env) {
           void nextTick(() => measureCompactNowHeight());
         },
       );
-      const subsCompact = computed(
-        () => hasVisibleLyricSubs.value && rootHeight.value > 0 && baseNowHeight.value < 430,
+      const subsCompact = computed(() =>
+        shouldUseCompactLyricSubs(baseNowHeight.value, hasVisibleLyricSubs.value),
       );
       const coverSize = computed(() => {
         if (rootHeight.value <= 0) return 132;

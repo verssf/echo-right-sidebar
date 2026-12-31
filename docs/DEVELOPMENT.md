@@ -6,7 +6,7 @@
 
 ```text
 echo-right-sidebar/
-├── manifest.json         插件清单（当前版本 2.7.0；含 contributes.windows）
+├── manifest.json         插件清单（当前版本 2.8.0-beta.3；含 contributes.windows）
 ├── index.js              主窗口入口（由 src 构建生成，勿直接修改）
 ├── window.js             独立窗口入口（由 src 构建生成，勿直接修改）
 ├── style.css             主侧栏、歌词、队列与独立窗口样式
@@ -43,7 +43,7 @@ node src/build.mjs --check
 node --test tests/sidebar-ui.test.mjs tests/build.test.mjs tests/window-geometry.test.mjs
 ```
 
-当前基线：`build --check` 通过（75 个共享导出），三份测试共 77 项通过。项目无第三方依赖；`tests/build.test.mjs` 负责版本、构建产物和关键源码断言，`tests/window-geometry.test.mjs` 与 `tests/sidebar-ui.test.mjs` 覆盖几何和 UI 纯函数。
+当前基线：`build --check` 通过（82 个共享导出），三份测试共 86 项通过；`v250-test/release-common.test.mjs` 另验证 beta 发布分支策略。项目无第三方依赖；`tests/build.test.mjs` 负责版本、构建产物和关键源码断言，`tests/window-geometry.test.mjs` 与 `tests/sidebar-ui.test.mjs` 覆盖几何和 UI 纯函数。
 
 GitHub Actions 的 `CI` 与 `Release` 共用 `.github/workflows/verify.yml`。Release ZIP 只打包安装必需文件：`manifest.json`、`index.js`、`window.js`、`style.css`、`icon.svg`、`echo-plugins.json`、`README.md`、`CHANGELOG.md`、`LICENSE` 与本版 `RELEASE_NOTES-*.md`。
 

@@ -2047,6 +2047,12 @@
   padding-top: 16px;
 }
 
+/* 无翻译 / 罗马音且上半区偏紧时，800px 高度（上半区 400px）下 323+82 会超出 5px，
+   导致三行小歌词被自动隐藏；收 6px 顶部间距，保留封面尺寸并维持 50/50 布局。 */
+.ers-root.is-now-squeezed:not(.ers-subs-compact) .ers-now {
+  padding-top: 10px;
+}
+
 .ers-root.is-now-squeezed .ers-meta {
   margin-top: 10px;
 }
@@ -2878,6 +2884,12 @@
 /* v2.6.7-beta.4：带翻译 / 罗马音时小歌词与信息区的间距再收 1px（4 → 3）；选择器带上 .is-now-squeezed 提高权重，压过后面的 4px 规则 */
 .ers-root.ers-subs-compact.is-now-squeezed .ers-strip-wrap {
   --ers-strip-gap: 3px;
+}
+
+/* 带较长翻译 / 罗马音且上半区偏紧时，副歌词单行省略，避免额外换行把三行小歌词推入自动隐藏。 */
+.ers-root.ers-subs-compact.is-now-squeezed .ers-lyrics-sub {
+  -webkit-line-clamp: 1;
+  text-overflow: ellipsis;
 }
 
 .ers-lyrics-sub {
