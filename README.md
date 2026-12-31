@@ -1,271 +1,81 @@
 # 右侧播放栏（echo-right-sidebar）
 
-EchoMusic 2.x 的常驻右侧播放栏插件。播放时显示当前歌曲的圆形封面、歌名、歌手、滚动歌词、可拖动进度条与播放控制；下方显示当前播放队列，队列每行带专辑封面缩略图，支持点击切歌、当前歌曲高亮、自动滚动、搜索与“回到正在播放”。
+为 EchoMusic 打造的右侧常驻播放栏：播放信息、三行歌词、完整歌词与队列集中在一个侧栏里，也可以分离成可贴边的独立窗口。
 
-> GitHub 仓库：https://github.com/verssf/echo-right-sidebar  
-> 最新版本下载：https://github.com/verssf/echo-right-sidebar/releases/latest  
+[![Latest Release](https://img.shields.io/github/v/release/verssf/echo-right-sidebar?label=release&sort=semver)](https://github.com/verssf/echo-right-sidebar/releases/latest)
+[![License](https://img.shields.io/github/license/verssf/echo-right-sidebar)](./LICENSE)
+![EchoMusic](https://img.shields.io/badge/EchoMusic-%3E%3D2.3.0-2ea043)
 
-**v2.8.0-beta.2（GitHub Pre-release）**：修复 800px 内容区高度、无翻译 / 罗马音时三行小歌词被自动隐藏——`squeezed` 且非 `ers-subs-compact` 时顶部间距从 16px 收到 10px，使 400px 上半区容纳 317px 信息区 + 82px 三行歌词；新增 `shouldAutoHideSmallLyrics` 纯函数回归测试。测试版以 Pre-release 发布，不升为正式版；当前正式版仍为 **v2.7.0**。
+> 当前正式版：**v2.7.0**（Latest） · 当前测试版：**v2.8.0-beta.2**（Pre-release）  
+> [下载正式版](https://github.com/verssf/echo-right-sidebar/releases/latest) · [查看测试版](https://github.com/verssf/echo-right-sidebar/releases/tag/v2.8.0-beta.2) · [更新日志](./CHANGELOG.md)
 
-**v2.8.0-beta.1（GitHub Pre-release）**：基于正式版 v2.7.0 的下一版本测试版。修复拖离过渡中提前松手回跳、快速再抓窗口不跟手、对唱歌词隐藏角色行后自动滚动错位、贴边宽度被取整偏移、`panelView` 连续桥更新丢失；新增 125% DPI 宽度精确命中、宽度变化重测三行小歌词、歌词快照翻译/罗马音签名与轮询并发保护。测试版以 Pre-release 发布，不升为正式版；当前正式版仍为 **v2.7.0**。
+## 界面预览
 
-**v2.7.0（当前正式版）**：v2.6.3 之后的整体更新正式版。独立窗口拖动重写——靠近 / 拖离边缘实时吸附 + 约 260ms 四边过渡（rAF 非阻塞、拖离 1:1 跟手）、贴边宽度取设置里的「侧栏宽度」、贴边外框内边距全 0、收窄条 / 展开缓动、快捷操作行第 5 位停靠、去掉右上角重复停靠按钮（迷你模式保留）、修点封面抽搐。歌词：带翻译 / 罗马音时三行小歌词不再被自动隐藏；关闭「显示歌词」隐藏完整歌词面板并回队列、重开恢复；完整歌词面板滚轮浏览 3 秒回位（rAF 缓动、失焦也有动画、内部滚动不重置计时、回位中滚轮可打断续滚）。
-
-各版本亮点与实机验证记录见 [CHANGELOG.md](./CHANGELOG.md)。
-
-## 界面截图
-
-以下截图均来自 **Windows + EchoMusic 2.3.4-beta.5 实机**（v2.6.0 截取；v2.6.1 / v2.6.2 新增独立窗口贴边窄条与满高侧边栏截图；v2.6.4 起独立窗口快捷操作行第 5 个按钮为停靠按钮、v2.6.5 起右上角不再有常驻停靠按钮（仅迷你模式显示）、v2.6.6 起贴边时完整贴满；旧截图尚未重拍）。为便于阅读，主侧栏截图临时以 340px 宽度展示（设置支持 260–440px）；截图只裁剪插件自身区域。完整歌词面板截图为**光标移到面板顶部后浮层工具条显示的状态**（默认透明隐藏且不占歌词高度）。
-
-| 主侧栏 | 完整歌词面板 |
+| 主侧栏 | 独立窗口 |
 | --- | --- |
-| <img src="docs/screenshots/sidebar-queue.png" width="280" alt="右侧播放栏主侧栏与播放队列（歌名单行、歌手单独显示）"> | <img src="docs/screenshots/lyrics-panel.png" width="280" alt="右侧播放栏完整歌词面板（悬停时显示浮动歌词偏移工具条）"> |
+| <img src="docs/screenshots/sidebar-queue.png" width="280" alt="主侧栏与播放队列"> | <img src="docs/screenshots/detached-window.png" width="280" alt="独立窗口"> |
 
-| 折叠窄条 | 独立窗口 |
+| 完整歌词面板 | 对唱歌词分列 |
 | --- | --- |
-| <img src="docs/screenshots/collapsed-rail.png" width="70" alt="右侧播放栏折叠为 46px 窄条"> | <img src="docs/screenshots/detached-window.png" width="300" alt="右侧播放栏独立窗口（无标题条、右上角停靠按钮、三行小歌词）"> |
+| <img src="docs/screenshots/lyrics-panel.png" width="280" alt="完整歌词面板"> | <img src="docs/screenshots/duet-lyrics.png" width="280" alt="对唱歌词左右分列"> |
 
-| 对唱歌词分列（完整歌词面板） |
-| --- |
-| <img src="docs/screenshots/duet-lyrics.png" width="280" alt="对唱歌词左右分列：《珊瑚海》男声在左、女声在右，合唱居中"> |
+<sub>截图来自 Windows + EchoMusic 实机；折叠窄条、贴边侧栏等更多截图见 `docs/screenshots/`。</sub>
 
-| 独立窗口贴边后的满高侧边栏（v2.6.2） | 独立窗口贴边收为窄条（v2.6.2，48px、满高） |
-| --- | --- |
-| <img src="docs/screenshots/detached-sidebar.png" width="140" alt="独立窗口贴在右边缘后变成满工作区高度的侧边栏，右上角为向内箭头（收为窄条）与停靠栏箭头（停靠）两枚不同图标"> | <img src="docs/screenshots/detached-rail.png" width="36" alt="独立窗口贴在右边缘时收为 48px 满高窄条：展开按钮、小封面、上一首 / 播放 / 下一首与竖排歌词"> |
+## 核心功能
 
-## 功能
-
-- **正在播放**：圆形封面（播放时缓慢旋转，暂停时停住角度）、歌名、歌手、进度条、上一首 / 播放暂停 / 下一首。
-- **歌词**：
-  - 歌名下方三行歌词窗口随当前句平滑切换，当前句用主题色高亮；无歌词、加载中、纯音乐时显示对应占位提示，不会让布局跳动；**三行小歌词不再支持滚轮浏览**，不再显示单独的小展开按钮，鼠标悬停三行小歌词（整块和任一句）都不显示底色高亮或时间气泡（当前句标记保留）。
-  - **翻译 / 罗马音**：设置里可分别开启“显示歌词翻译”“显示歌词罗马音”（默认开启）。宿主提供 `translated` / `romanized` 时，三行小歌词在当前句下方显示，完整歌词面板逐句显示；没有数据时不留空行。
-  - **每首歌歌词偏移校准**：完整歌词面板顶部提供 `-0.5s` / `-0.1s` / `归零` / `+0.1s` / `+0.5s` 按钮和当前偏移显示；工具条是**不占歌词高度的悬浮层**，默认不可见且不拦截歌词点击，光标移到面板顶部区域（标题行或工具条附近）或键盘聚焦到按钮时才显示，移开后隐藏。正值让歌词**延后**，负值让歌词**提前**；偏移按歌曲 ID 存入 `prefs.lyricOffsets`，换歌自动恢复各自偏移。它同时作用于当前句高亮和点击 / 双击歌词跳转，调整范围限制在 ±5 秒（0.1 秒精度）。
-  - **歌词可读性**：设置里可选择歌词字体（跟随主题 / 无衬线 / 衬线 / 楷体 / 等宽）、字重（常规 400 / 加粗 700，只有这两档可用；旧 500 视为常规、旧 600 视为加粗）、对齐（居中 / 左对齐 / 右对齐）；对三行小歌词、完整歌词面板和折叠窄条竖排歌词统一生效。歌词文字阴影 / 描边已随 v2.6.0 删除。
-  - **对唱歌词分列**：完整歌词面板会根据歌词文本里的角色标签自动识别对唱：`男：` / `女声：` / `（合）` / `[A]` / `Male:` 等行首或行尾标签，至少出现两个不同单人角色时启用。先出现的单人角色左对齐（右侧留约 18% 缩进），另一位右对齐（左侧留约 18% 缩进），`合` / `合唱` / `Both` / `Chorus` 等合唱居中；无标签续行沿用最近一次单人角色的方向。单独成行的 `男：` / `女：` / `合：` 会隐藏并作为段落方向标记，行内 `男：歌词` 只去掉标签。翻译 / 罗马音跟随所属行对齐，高亮、点击 / 双击跳句、键盘选行、自动居中与虚拟化保留。**只有歌词带角色标签时才会分列**（EchoMusic 的歌词快照没有 Apple Music TTML 的声部字段，插件读不到无声部标注的对唱分工），无标签的对唱保持居中；三行小歌词与折叠窄条保持原样，不新增设置项。主侧栏与独立窗口一致。
-  - **点击切换与跳转**：点圆形封面、点三行小歌词（包括其中的任意一句）或队列头部的歌词按钮，都会把下方区域切换为完整歌词面板（再次点击封面或面板头部“播放列表”切回队列）。**三行小歌词只负责展开面板，不会跳到某句**，也没有整块或逐句悬停高亮，也没有时间提示，整条与封面一致；按句跳转只在完整歌词面板中生效，并按“单击 / 双击跳转”设置执行。
-  - **完整歌词面板**：保留滚轮浏览（滚轮只滚动歌词，v2.6.1 起改为累积目标 + rAF 指数缓动，连续滚轮顺滑叠加），鼠标悬停某句显示该句时间；键盘聚焦面板后可用方向键 / PageUp / PageDown / Home / End 选句、回车跳转（选中的键盘行会显示高亮）；点歌词行按设置跳到该句对应时间（叠加当前歌曲的歌词偏移）。手动浏览 3 秒无操作或跳转后自动跟随当前句。
-  - **超长歌词虚拟化**：完整歌词面板超过 240 句时只渲染可视区附近（上下各 8 行 overscan）的歌词，而不是一次渲染全部；翻译 / 罗马音导致的行高差异通过“先估算、只测量已渲染行、保持滚动锚点”处理，自动居中、键盘选句、滚轮浏览与点击跳句照常生效。普通歌曲（≤240 句）仍全部渲染。
-  - **歌词外观**：设置里可调歌词字体、字重（常规 / 加粗）、对齐（居中 / 左对齐 / 右对齐）、字号（11–20px）、行高（1.2–2.4 倍）与毛玻璃强度（0–24px），以及是否显示背景封面模糊。歌词面板背景固定透明，不再提供不透明度调节。
-  - 播放信息区的歌词图标按钮仍可打开 EchoMusic 原本的全屏歌词页。
-- **进度控制**：支持点击定位、按住拖动、键盘 `←` / `→`（±5 秒，按住 `Shift` 为 ±15 秒）、`Home` / `End`；悬停或拖动时显示放大圆点和时间气泡。
-- **快捷操作**：喜欢 / 取消喜欢、切换播放模式（列表循环 → 顺序播放 → 随机播放 → 单曲循环）、音量、全屏歌词页、分离为独立窗口（独立窗口里第 5 个按钮为停靠回主界面右侧）。
-- **音量**：**点击**音量按钮才弹出（不再悬停自动弹出），弹层内是竖直滑杆；打开后自动聚焦滑块，`Esc` 关闭并把焦点交还音量按钮；滚轮仍可 ±5%、按住 `Shift` 为 ±2%；弹层里的小喇叭可静音 / 恢复；点击外部关闭。
-- **当前队列**：
-  - 显示当前播放列表的全部歌曲与总首数，每行显示序号、专辑封面缩略图、歌名与歌手（封面可在设置关闭）；封面加载失败时回退为音符占位图；**歌名会自动去掉与下方歌手行重复的“歌手 - ”前缀**（如 `The Beatles - Hey Jude` 显示为 `Hey Jude`），没有该前缀或无法匹配歌手时保持原样；
-  - 点击任意歌曲立即切歌；点击正在播放的歌曲可暂停 / 继续；
-  - 当前歌曲高亮（歌名、序号、封面描边跟随主题色），播放时行尾显示跳动音柱；**切歌时如果用户仍在看上一首（上一首完整可见），队列会自动居中到新的当前歌曲**；用户手动滚动浏览队列别处时不会被打断；
-  - 队列头部提供“切换播放列表”、搜索队列和“回到正在播放”按钮；搜索支持按歌名、歌手、专辑筛选，计数显示为“匹配数 / 总数”；
-  - 当前行滚出可视区或被搜索筛掉时，队列底部会出现“回到正在播放”悬浮按钮，点击后清空搜索（如有）并滚回当前歌曲，之后恢复切歌自动跟随；
-  - **就地悬停详情**：鼠标停在队列行上时，该行 54px 的栏位内部直接换成完整信息（完整歌名、歌手、专辑、时长，缺哪项就不显示哪项）；不再弹出独立浮层卡片，行高不变，不挡点击、滚动和高亮，移出即恢复原行；
-  - **右键菜单**：在队列行上右键可“下一首播放”“从队列移除”“查看歌曲详情”“复制“歌名 - 歌手””。正在播放的歌曲不可移除；查看详情是插件内对话框；复制会写入系统剪贴板；
-  - **播放列表切换**：点击队列标题旁的切换按钮（或标题区域的小箭头），当前队列置顶，下面以“最近播放”为标题列出其它播放队列（按最近使用排序）。菜单打开后自动聚焦首项，支持 `↑` / `↓` 循环、`Home` / `End`、`Esc` 关闭并回到切换按钮；选择队列后按钮进入禁用 / `aria-busy` / 加载图标 +“切换中…”状态，防止连续点击，切换结束或失败后焦点回到按钮。选择后会按需从存储加载尚未加载歌曲的队列再切换；窗口里同样适用；
-  - 队列超过 240 首时自动启用窗口化渲染，保持流畅（长歌词虚拟化是独立的一套：完整歌词面板超过 240 句才启用）。
-- **信息区高度与歌词视图布局**：打开播放列表时，音乐信息区固定占侧栏高度的一半、下方队列占另一半；**不再提供可拖动分界线与“音乐信息区高度”设置**（旧 `splitRatio` 设置会被忽略）。打开完整歌词面板时，顶部三行小歌词自动收起，音乐信息区按内容高度收紧（进度条、播放控制与快捷操作随之上浮），歌词面板直接从信息区下方开始并占满剩余高度；切回播放列表后恢复上下各半并重新展开三行小歌词。切换过程有约 0.34s 的平滑过渡：小歌词以高度 + 透明度收起 / 展开，信息区高度与下方歌词面板同步上浮 / 下浮；歌词视图下小歌词仍保留在 DOM 中但带 `inert` + `aria-hidden`，不参与点击与 Tab。在设置里关闭“显示歌词”，或三行小歌词因空间不足被自动隐藏时，信息区同样收紧到内容高度、下方面板自动上浮，不再留出空白；重新显示时恢复上下各半。关闭“显示歌词”时若正展开下方完整歌词面板，会一并隐藏歌词面板并回到播放列表，重新打开后从队列视图恢复、三行小歌词重新展开。**三行小歌词改为按实测空间判断是否隐藏**：比较“收起后的信息区高度 + 小歌词实际高度（含翻译 / 罗马音与间距）”与当前 50% 可用高度，足够就显示、不足才隐藏（不再使用固定的 405px 阈值）；空间较紧时会自动收紧少量间距。独立窗口去掉标题条后，默认尺寸下关闭大歌词时也能显示三行小歌词，与停靠在主侧栏时一致。
-- **折叠窄条**：侧栏可收起为 46px 窄条，保留展开按钮、当前歌曲小封面、播放音柱与**上一首 / 播放暂停 / 下一首**三个很小的控制按钮（不占额外宽度），并在剩余空白区域**竖排显示当前歌词**；歌词换句时有淡入 / 上移的切换动画（`prefers-reduced-motion` 时关闭）；空间不足时自动裁剪，不影响展开。
-- **折叠 / 展开动画**：主内容区宽度、底部皮肤底板右边界平滑过渡，展开层与折叠层淡入淡出；设置立即保存。
-- **独立窗口（侧栏分离）**：
-  - 通过 EchoMusic 公开的 `contributes.windows` + `ctx.windows.show` 打开真正的独立 BrowserWindow。分离后主界面回收侧栏宽度；窗口可拖动（顶部透明拖拽条 + 整窗非交互空白区：歌名 / 歌手、时间标签、面板标题栏空白与各处留白都能拖；按钮、封面、进度条、歌词行、队列行、搜索框、滚动条与菜单不触发拖动）、可缩放（右下角手柄）；**只吸附当前显示器的左 / 右边缘（26px 内），上 / 下边缘不单独吸附**；**贴到左 / 右边缘后变成满工作区高度的侧边栏（x 贴边、y=工作区顶部、高度=工作区高度；透明内边距全部收为 0、变直角，上下左右完整贴满）**，离开边缘则按贴边前高度缓动缩回（v2.6.7：贴边状态拖动跟手——拖离吸附区的一刻立即恢复未贴边尺寸，松手立即结算）；吸附时底部短暂显示“已吸附到屏幕左 / 右边缘”的提示；边缘松手后约 260ms easeOutCubic 同时缓动 x / y / 高度（以及离开边缘时的高度缩回），再迭代到系统取整后的稳定尺寸，`prefers-reduced-motion` 下直接到位；**拖拽 / 缩放进行中不做位置结算、会取消正在进行的吸附动画，松手后只结算一次并最多播放一次动画**（修复 v2.6.0 拖动时窗口疯狂抽搐）；**未贴边时**窗口保持用户大小（打开 / 恢复时超过工作区的高度会收回工作区，如 824→816）；`floatBounds` 始终保存未贴边恢复几何，贴边时不会把满高写回；**贴住左 / 右边缘时右上角出现“收为窄条”按钮**（迷你模式下在停靠按钮左侧；图标为左右向内收拢的箭头，与停靠的停靠栏箭头明显不同），点击后窗口真实宽度收为 48px 并保持满工作区高度，显示与主侧栏一致的窄条（展开、小封面、上一首 / 播放 / 下一首、竖排歌词），窄条只保留展开后恢复原宽度；非贴边时不显示折叠按钮，窄条状态不可拖动 / 缩放，停靠前需先展开；快捷操作行第 5 个「停靠回主界面右侧」按钮（`dockRight` 图标，与停靠时的「分离为独立窗口」同位）或设置开关可回到主界面右侧；迷你模式（隐藏快捷操作行）时才在右上角显示 26px 的“停靠”小按钮；
-  - 新设置：**独立窗口置顶**、**窗口透明度**（面板背景 alpha，40%–100%）、**窗口圆角**（0–24px）、**迷你模式**（只保留封面、歌名、进度与播放控制，隐藏队列、歌词和快捷操作）；窗口阴影已固定关闭（`box-shadow: none`）；
-  - **停靠握手**：点停靠后窗口只发请求并进入 busy 防连点，主窗口恢复主侧栏并强制写回 `prefs.detached=false` 的桥快照作为确认，窗口收到确认后才隐藏；主窗口被最小化 / 遮挡时会在恢复可见或获得焦点时立即处理消息，500ms 未确认自动重试（最多 30 次），重试用尽后恢复按钮但保持窗口可见并提示，避免“两边都消失”；
-  - 窗口与主侧栏共享 `prefs`（仍由主窗口写入）；主窗口通过 `windowQueueSnapshot` 键把**完整活动队列**（含专辑、时长）同步给窗口，窗口的悬停详情、队列切换与右键操作和主侧栏保持一致；窗口侧切换队列仍通过 `windowMailbox` 命令交给主窗口的真实 `ctx.playlist` 执行；
-  - 窗口吸附算法每次读取 `window.screen.availLeft / availTop / availWidth / availHeight`，在多显示器环境下以窗口所在的那块屏幕的可用区域为准；
-  - 分离状态、位置、尺寸、贴边状态（`floatEdge` 只保存 `left` / `right` / 空，旧值 `right+bottom` 等会迁移为 `right`）与收窄条状态（`floatCollapsed`）写入 prefs，重启自动恢复；`floatBounds` 始终保存**未贴边恢复几何**（宽度为展开宽度；贴边时 x 记贴边位置、y / 高度仍是未贴边值；收窄条时同样保留展开宽度与未贴边高度），满高侧边栏与 48px 窄条的实际尺寸不会写回。窗口里同样可以使用封面、歌词、进度、播放控制、喜欢、播放模式、音量、队列切歌、搜索、右键菜单与播放列表切换等功能。
-- **主题扩展**：默认跟随 EchoMusic 的深浅色与主题色（不改变默认观感）；额外提供“珊瑚 / 天蓝 / 薄荷 / 紫罗兰”强调色预设与自定义强调色；新增“背景透明度”滑块（40%–100%），会降低侧栏底色与封面模糊氛围层的透明度。独立窗口会同步这些外观设置。
-- **设置面板**：分为 **布局 / 显示 / 歌词 / 窗口** 四组，可点击分组标题折叠 / 展开；顶部提供搜索框，可按“翻译”“歌词偏移”“字体”“窗口”“音量”等关键词即时过滤设置项，搜索时相关分组自动展开；底部“恢复默认设置”执行后显示行内“已恢复默认设置 · 撤销”，不会弹出确认框；撤销可完整恢复重置前的设置（含各歌曲歌词偏移与设置搜索词）。
-- **不改动原播放栏**：插件作为 `.main-layout` 的右侧弹性列挂载，原主内容区与底部播放栏只是随布局自然收窄；不替换、不隐藏、不改写原播放栏的 DOM 与样式。
-
-## 更新日志
-
-v2.7.0 汇总 v2.6.4–v2.6.6 与 2.6.7-beta.1～beta.7：独立窗口拖动实时吸附与 260ms 四边过渡、贴边宽度取设置里的侧栏宽度、贴边贴满、收窄条缓动、三行小歌词 50/50 修复、关闭显示歌词隐藏歌词面板、3 秒滚轮回位。v2.6.7 让独立窗口贴边拖动跟手：拖离吸附区的一刻立即恢复未贴边尺寸并跟随指针，松手立即结算（不再等 260ms）。v2.6.6 把独立窗口贴边时的外框内边距全部收为 0（上下左右完整贴满，之前只收贴边一侧、上下各留 4px 缝）。v2.6.5 去掉独立窗口右上角重复的停靠按钮（常规模式只保留快捷操作行第 5 位，迷你模式才显示右上角小按钮）。v2.6.4 给独立窗口的收窄条 / 展开加上缓动过渡，并把停靠按钮放到快捷操作行第 5 位（与「分离为独立窗口」同位）。v2.6.3 是工程化版本：独立窗口几何抽成纯函数并补齐单元测试，发布脚本参数化，CI / Release 共用一套校验，Release ZIP 瘦身；功能与 v2.6.2 一致。v2.6.2 及更早版本（v2.6.1、v2.6.0、v2.5.3、v2.5.2、v2.5.1、v2.5.0、v2.4.0、v2.3.x、v2.3.0 等）的完整历史更新已拆分到 [CHANGELOG.md](./CHANGELOG.md)。v2.2.0 及以前的功能与设置项全部保留：260–440px 宽度与快捷档位、上下各半的信息区布局、旋转封面、折叠、进度拖动 / 键盘、音量弹层、队列搜索 / 空状态 / 回到正在播放、虚拟滚动、歌词轮播与时间气泡（逐句时间气泡仅完整歌词面板保留）、完整歌词面板、独立窗口基础、主题适配等。
+- **正在播放与歌词**：旋转封面、进度与播放控制、三行小歌词、翻译 / 罗马音、完整歌词面板、对唱歌词左右分列；支持每首歌独立歌词偏移、长歌词虚拟化、滚轮浏览 3 秒回位。
+- **播放队列**：队列搜索、右键菜单（下一首播放 / 移除 / 歌曲详情 / 复制）、悬停详情、播放列表切换、切歌自动跟随；超过 240 首自动虚拟化。
+- **独立窗口**：左右贴边后成为满工作区高度的侧边栏，支持四边过渡动画、拖离 1:1 跟手、快速再抓、收窄为 48px 窄条、停靠回主侧栏与迷你模式。
+- **外观与设置**：跟随 EchoMusic 主题，支持强调色、背景透明度、歌词字体 / 字重 / 对齐 / 字号 / 行高、窗口圆角与透明度；设置即时生效并自动保存。
 
 ## 安装
 
-### 方式一：从 GitHub Release 下载压缩包（推荐）
+### 1. Release ZIP（推荐）
 
-1. 打开 [最新 Release](https://github.com/verssf/echo-right-sidebar/releases/latest)，下载 `echo-right-sidebar-2.7.0.zip`；
-2. 打开 EchoMusic「设置 → 插件 → 管理面板」，选择从本地安装 / 导入插件，选中该压缩包；
-3. 安装完成后启用「右侧播放栏」，右侧栏会立即出现；若没有出现，重启一次 EchoMusic 即可。
-4. 若已安装旧版，可直接覆盖安装；插件的 `prefs` 会自动补齐新字段，原有设置（栏宽、主题、独立窗口位置等）保留；已移除的 `splitRatio` 会被忽略。
+1. 打开 [最新正式版 Release](https://github.com/verssf/echo-right-sidebar/releases/latest)，下载 `echo-right-sidebar-2.7.0.zip`。想体验测试版则到 [v2.8.0-beta.2 Pre-release](https://github.com/verssf/echo-right-sidebar/releases/tag/v2.8.0-beta.2) 下载对应 ZIP（测试版功能以该说明为准）。
+2. 在 EchoMusic 打开「设置 → 插件 → 管理面板」，选择本地安装 / 导入插件并选中 ZIP。
+3. 启用「右侧播放栏」；若没有出现，重启一次 EchoMusic。覆盖安装保留原有设置。
 
-> 也可以解压后把整个 `echo-right-sidebar` 文件夹放入：
-> `%APPDATA%\echo-music\plugins\echo-right-sidebar\`
-> 确保 `manifest.json` 位于该文件夹根目录，然后重启 EchoMusic 并在插件管理中启用。
+### 2. 在线插件源
 
-### 方式二：添加为在线插件源
+在 EchoMusic 的插件源中添加：
 
-在 EchoMusic「设置 → 插件 → 管理面板」的插件源中添加：
-
-```
+```text
 https://github.com/verssf/echo-right-sidebar
 ```
 
-刷新在线插件列表，找到「右侧播放栏」并安装、启用。仓库根目录的 `echo-plugins.json` 提供在线插件索引。
+刷新在线插件列表后找到「右侧播放栏」并安装、启用。在线源读取仓库默认分支，beta 提交也会被提前识别；只想用稳定版请选 Latest Release 的 ZIP。
 
-### 方式三：手动复制文件夹
+### 3. 手动复制（可选）
 
-把 `echo-right-sidebar` 文件夹复制到：
+将插件文件夹放到 `%APPDATA%\echo-music\plugins\echo-right-sidebar\`（`manifest.json` 位于该目录根部），重启 EchoMusic 后启用。
 
-```
-%APPDATA%\echo-music\plugins\echo-right-sidebar
-```
+## 兼容性
 
-重启 EchoMusic，在「设置 → 插件 → 插件管理」中启用「右侧播放栏」。
+- EchoMusic **>= 2.3.0**（`manifest.json` 的 `requires.echoMusicVersion`）。
+- 独立窗口需要宿主提供 `contributes.windows` / `ctx.windows` 支持；已在 Windows + EchoMusic 2.3.4-beta.5 / beta.6 实机验证。
+- 其他平台可安装主侧栏功能；独立窗口行为以对应宿主版本为准。
 
-## 设置入口
+## 开发
 
-「设置 → 插件 → 插件管理」→ 找到「右侧播放栏」卡片 → 点击卡片上的「设置」。顶部搜索框可输入“翻译”“罗马音”“歌词偏移”“字体”“字重”“对齐”“窗口”“透明”“置顶”等关键词；点击分组标题可折叠 / 展开。
-
-| 分组 | 设置项 | 说明 | 默认值 |
-| --- | --- | --- | --- |
-| 布局 | 侧栏宽度 | 260–440px，步进 2px，实时生效；带 260 / 288 / 360 三个快捷档位 | 288px |
-| 显示 | 显示歌词 | 关闭后隐藏三行歌词条、折叠竖排歌词与下方歌词面板 | 开启 |
-| 显示 | 播放列表显示专辑封面 | 关闭后队列行退化为序号 + 文字 | 开启 |
-| 显示 | 播放时旋转封面 | 播放时封面约 38 秒 / 圈 | 开启 |
-| 显示 | 折叠为窄条 | 收起为 46px 窄边（含三个小控制与竖排歌词） | 关闭 |
-| 显示 | 强调色 | 跟随宿主（默认）/ 珊瑚 / 天蓝 / 薄荷 / 紫罗兰 / 自定义 | 跟随宿主 |
-| 显示 | 自定义颜色 | 点色块选择；选中后自动切到“自定义” | `#e9997c` |
-| 显示 | 背景透明度 | 40%–100% | 100% |
-| 歌词 | 显示歌词翻译 | 有 translated 数据时显示 | 开启 |
-| 歌词 | 显示歌词罗马音 | 有 romanized 数据时显示 | 开启 |
-| 歌词 | 歌词字号 | 11–20px | 13px |
-| 歌词 | 歌词行高 | 1.2–2.4 倍 | 2 |
-| 歌词 | 歌词字体 | 跟随主题 / 无衬线 / 衬线 / 楷体 / 等宽 | 跟随主题 |
-| 歌词 | 歌词字重 | 常规（400）/ 加粗（700）；旧 500 / 600 自动迁移为 400 / 700 | 常规 |
-| 歌词 | 歌词对齐 | 居中 / 左对齐 / 右对齐 | 居中 |
-| 歌词 | 每首歌歌词偏移校准 | 在完整歌词面板顶部操作；工具条默认隐藏，光标移到该区域或键盘聚焦时显示；**正值延后、负值提前**，按歌曲 ID 记忆 | 0s（按歌曲） |
-| 歌词 | 歌词面板毛玻璃 | 0–24px backdrop blur（面板背景固定透明） | 0px |
-| 歌词 | 显示背景封面模糊 | 关闭后去掉大封面的模糊氛围层 | 开启 |
-| 歌词 | 歌词跳转方式 | 仅完整歌词面板有效：单击跳转 / 双击跳转（三行小歌词只展开面板） | 单击跳转 |
-| 窗口 | 分离为独立窗口 | 与动作区的“分离”按钮等价 | 关闭 |
-| 窗口 | 独立窗口置顶 | 只让独立窗口始终显示在其它窗口上方（不影响主窗口） | 关闭 |
-| 窗口 | 窗口透明度 | 面板背景 alpha，40%–100% | 100% |
-| 窗口 | 窗口圆角 | 0–24px；贴到左 / 右边缘时自动变直角 | 18px |
-| 窗口 | 迷你模式 | 只显示封面、歌名、进度与播放控制 | 关闭 |
-
-底部「恢复默认设置」一键恢复外观与播放默认值（288px、旋转开启、不折叠、显示歌词与封面、单击跳转、默认主题、歌词常规字重与居中、歌词偏移清空、歌词与窗口默认外观）；独立窗口的分离状态、位置、贴边与收窄条状态会保留，不会被直接关闭。执行后出现行内“已恢复默认设置 · 撤销”提示，点击“撤销”会完整恢复重置前的设置（含歌词偏移与设置搜索词），无需确认弹窗。
-
-所有设置通过 `ctx.storage` 的 `prefs` 键持久化，修改立即生效，无需重启；旧版 `prefs` 会自动补齐新字段，不会丢失已有设置。
-
-## 操作说明
-
-- 点击队列中的**其他歌曲**：立即切到该歌曲并开始播放，同时自动滚动到该行；点击队列中的**当前歌曲**：在播放 / 暂停间切换。
-- 点击**圆形封面**：下方区域在 播放列表 ↔ 歌词面板 之间切换（不再打开全屏歌词页）。
-- 点击**三行小歌词任意位置**（歌词行、空白处、翻译）与点击封面效果相同：只切换下方区域到歌词面板，不跳转。三行小歌词没有单独的展开小按钮，滚轮也不再滚动它（浏览全部歌词请使用完整歌词面板）。
-- **完整歌词面板**：点头部“播放列表”或点封面返回队列；面板正文可滚动（滚轮用 rAF 指数缓动，连续滚动更顺滑）；面板里点歌词行按设置（单击 / 双击）跳转（叠加当前歌曲偏移）；鼠标悬停显示该句时间；超过 240 句时只渲染可视区附近，滚动 / 键盘 / 跳句体验不变。
-- **歌词偏移校准**：工具条是默认隐藏的悬浮层、不占歌词高度也不拦截歌词点击；把光标移到完整歌词面板顶部区域（或键盘聚焦到按钮）后显示，点击 `-0.5s` / `-0.1s` / `归零` / `+0.1s` / `+0.5s`，按当前歌曲记忆。正值让歌词延后，负值让歌词提前；换歌自动切换为各歌曲自己的偏移。当前高亮和点击 / 双击跳转都会使用该偏移。
-- **队列右键与键盘**：右键任意歌曲行，或聚焦队列行后按 `ContextMenu` / `Shift+F10`，可打开“下一首播放 / 从队列移除 / 查看歌曲详情 / 复制“歌名 - 歌手””；菜单内 `↑` / `↓` / `Home` / `End` 移动，`Esc` 关闭并回到原歌曲行，`Tab` 关闭菜单；点击外部或 `Esc` 关闭菜单和详情对话框。详情弹窗打开后自动聚焦“关闭”，`Tab` 在弹窗内循环，关闭后焦点回到原歌曲行。
-- **切换播放列表**：点队列标题旁的切换按钮 → 菜单打开后聚焦首项；`↑` / `↓` 循环、`Home` / `End`、`Esc` 关闭并回到切换按钮；选择后队列固定在顶部，下面“最近播放”列出其它队列；切换期间按钮禁用、显示加载图标与“切换中…”，防止连点；主侧栏和独立窗口都可用。独立窗口的队列标题与歌曲元数据也由桥签名覆盖，重命名播放列表或元数据变化会刷新。
-- **歌词视图布局**：点封面或“播放列表”切换。打开完整歌词面板时顶部三行小歌词隐藏、进度条与播放按钮上浮、歌词面板自动上移并占满剩余高度；切回播放列表恢复上下各半并重新显示三行小歌词。
-- **音量**：点击音量按钮打开竖直滑杆并自动聚焦滑块；拖动或方向键调节；滚轮 ±5%（Shift ±2%）；小喇叭静音 / 恢复；`Esc` 关闭并把焦点还给音量按钮，点击外部也会关闭。
-- **折叠**：点击侧栏右上角双箭头收起；窄条顶部按钮或小封面展开；窄条内新增 上一首 / 播放暂停 / 下一首 三个小按钮；窄条竖排歌词随当前句变化，带淡入动画。**独立窗口贴在左 / 右边缘时**，右上角会出现“收为窄条”按钮（迷你模式下在停靠按钮左侧），窗口收为真实 48px 窄条并显示同样的展开 / 封面 / 播放控制 / 竖排歌词；点窄条展开按钮恢复收起前宽度并继续贴边；非贴边状态不显示该按钮。收窄 / 展开均带约 260ms 缓动过渡（与贴边吸入同款 easeOutCubic）。
-- **悬停详情**：鼠标停在队列行上时，该行原位显示完整信息；移出恢复。
-- **独立窗口**：点下方动作区最后一个“分离”图标或设置里的“分离为独立窗口”。可从顶部透明条或整窗非交互空白区（歌名 / 歌手、时间、面板标题栏空白等）按住拖动，右下角拖拽缩放；**只吸附当前显示器左 / 右边缘**（不再吸附上 / 下边缘），**贴到左 / 右边缘后成为满工作区高度的侧边栏**（松手后约 260ms 同时缓动 x / y / 高度；离开边缘则缓动缩回贴边前高度），贴边后变直角并贴住屏幕边缘；拖动 / 缩放期间不再触发吸附结算，不会抽搐；快捷操作行第 5 个「停靠回主界面右侧」按钮（与停靠时「分离为独立窗口」同位）或设置开关可停靠回主界面右侧（窗口收到主窗口确认后才隐藏，未响应会自动重试并保持窗口可见；迷你模式隐藏快捷操作行时改用右上角的停靠小按钮）；**贴边时右上角多出“收为窄条”按钮**（向内箭头图标，区别于停靠的停靠栏箭头；迷你模式下在停靠按钮左侧），收为 48px 满高窄条后仍可展开 / 播放控制，展开恢复原宽度与满高；设置里可开启置顶、调整窗口透明度 / 圆角 / 迷你模式（窗口阴影固定关闭）。重启 EchoMusic 后会恢复分离窗口的位置、大小、贴边与窄条状态；未贴边窗口高于工作区时会在打开 / 恢复时收回工作区高度。
-- 队列头部右侧：查看歌词（歌词图标）、放大镜搜索队列、准星回到正在播放。
-- 快捷按钮（从左到右）：喜欢、播放模式、音量、全屏歌词页、分离独立窗口（独立窗口里为停靠回主界面右侧）。
-- 设置面板：顶部搜索框立即过滤；分组标题可折叠；搜索时匹配的分组自动展开。
-
-## 文件结构
-
-```
-echo-right-sidebar/
-├── manifest.json   插件清单（id: echo-right-sidebar，version: 2.8.0-beta.1；含 contributes.windows）
-├── index.js        主窗口入口（由 src 内联构建，勿直接改）
-├── window.js       独立窗口入口（由 src 内联构建，勿直接改）
-├── style.css       侧栏、歌词、队列、音量、独立窗口外壳与设置面板样式
-├── icon.svg        插件图标
-├── LICENSE         MIT 许可证
-├── echo-plugins.json EchoMusic 在线插件源索引
-├── .gitignore      构建 / 临时 / 系统文件忽略规则
-├── package.json    版本与 build / test / verify 脚本（无第三方依赖）
-├── README.md       本说明
-├── CHANGELOG.md    版本更新历史
-├── docs/screenshots/  README 使用的实机截图（主侧栏 / 歌词面板 / 对唱歌词 / 折叠窄条 / 独立窗口 / 满高侧边栏 / 贴边窄条）
-├── RELEASE_NOTES-v2.8.0-beta.1.md  本测试版说明（旧版发布说明保留）
-├── tests/
-│   ├── sidebar-ui.test.mjs       纯函数测试
-│   ├── window-geometry.test.mjs  独立窗口几何纯函数测试
-│   └── build.test.mjs            版本、构建产物与导出静态测试
-├── .github/workflows/
-│   ├── verify.yml   可复用校验：构建一致性、共享导出、语法检查、单元测试
-│   ├── ci.yml       push / PR 调用 verify.yml
-│   └── release.yml  v* tag 先调用 verify.yml，再校验 tag、打包与 GitHub Release
-└── src/
-    ├── sidebar-ui.js  主窗口 / 独立窗口共用的侧栏 UI 与工具
-    ├── index.js       主窗口入口源码（相对 import 共享 UI）
-    ├── window.js      独立窗口入口源码
-    └── build.mjs      内联构建 + 导出 / 重复导出 / 导入校验 + --check 一致性检查
+```powershell
+node src/build.mjs                  # 生成根目录 index.js / window.js
+node src/build.mjs --check          # 校验共享导出与构建产物一致
+node --test tests/sidebar-ui.test.mjs tests/build.test.mjs tests/window-geometry.test.mjs
 ```
 
-> 为什么有 `src/` 和根目录两份？EchoMusic 把插件入口源码读成字符串后用 Blob URL `import()`，`import "./sidebar-ui.js"` 这种相对路径在 blob 里无法解析（Invalid relative url or base scheme）。因此根目录 `index.js` / `window.js` 由 `node src/build.mjs` 自动生成：把 `src/sidebar-ui.js` 去掉 export 后内联进入口。直接改 `src/` 下的文件后重新构建即可。
+- 只修改 `src/`，根目录入口由构建脚本内联生成，不要直接改。
+- 版本按整版递增：`2.7.0 → 2.8.0 → 2.9.0 → 2.10.0`，不再发小补丁；测试版使用对应整版的 `-beta.N`，每个 beta 目录各自保留。
+- 详细结构、窗口状态机、测试脚本和发布流程见 [开发与结构说明](./docs/DEVELOPMENT.md)。
 
-## 技术说明
+## 文档
 
-- 入口：主窗口 `export function activate(ctx)`；独立窗口 `export function activateWindow(ctx)`。
-- 主窗口使用：`ctx.vue`、`ctx.player`、`ctx.playlist`、`ctx.lyrics`、`ctx.storage`、`ctx.ui`、`ctx.dom`、`ctx.windows` 等公开 API。
-- 挂载：`ctx.dom.observe(".main-layout", ...)` + `ctx.ui.mount(layout, RightSidebar, { id: "right-sidebar", position: "append" })`；展开时只通过 CSS 变量 `--echo-right-sidebar-width` 控制宽度，并同步 `.skin-workspace` 的 `right`，不触碰它的 DOM。
-- 播放数据来自 `ctx.player` / `ctx.playlist` 的响应式状态：`currentTrack`、`currentTime`、`duration`、`isPlaying`、`playMode`、`favoriteState`、`volume`、`activeQueue` 等。
-- 歌词：`ctx.lyrics.getSnapshot()` + `ctx.lyrics.onSnapshot(cb)`，用 `trackId` 与歌曲 id / hash 兼容匹配；每句的 `translated` / `romanized` 可空。高亮默认使用宿主 `currentIndex`；当前歌曲有非零偏移时按 `currentTime` 与 `time + offset` 计算，跳转调用 `ctx.player.seek(Math.max(0, time + offset))`，避免高亮忽略偏移。偏移存于 `prefs.lyricOffsets[songId]`，以 0.1s 舍入并限制在 ±5s。
-- 长歌词虚拟化：完整歌词面板超过 240 句时，只渲染 `overscan = 8` 附近的歌词行；未测量行先用估算行高，渲染后只测量已渲染的 `.ers-lyric-line`，按第一可见行作为锚点补偿滚动位置；轨道高度由行高前缀和决定。三行小歌词和队列虚拟滚动不受影响。
-- 切歌：`ctx.player.playTrack(songId, { autoPlay: true, sourceQueueId })`。
-- 队列：右键“下一首播放”调用 `ctx.playlist.playNext(song)`；“从队列移除”调用 `ctx.playlist.remove(songId, queueId)`；切换队列用 `ctx.playlist.setActiveQueue(id)`，并对未加载歌曲的队列先调用 `ctx.playlist.store.ensurePlaybackQueueSongsLoaded(id)`；队列列表来自 `ctx.playlist.queues`。
-- **独立窗口**：manifest `contributes.windows` 声明 `right-sidebar-window`（`main: window.js`, `style: style.css`, **min 48×480**（48 仅用于贴边窄条；展开状态在窗口代码中仍限制 ≥260×480，max 600×1600）, transparent, resizable, movable）；主窗口 `ctx.windows.show("right-sidebar-window", {x,y,width,height,alwaysOnTop,...})` / `hide` / `close` / `getBounds`。窗口里的 `ctx.window.drag.bind(el)` 负责拖动（顶部拖拽条 + 整个 `.ers-window-body`，交互元素在 guard 中阻止触发拖动），`ctx.window.resize.bind(el,"se")` 负责缩放，`ctx.window.getBounds/move` 用于吸附后的定位；收窄条 / 展开时窗口通过 `window.electron.plugins.windows.show(pluginId, windowId, {x,y,width,height})` 调整真实尺寸，并迭代到宿主 / Windows 取整后的稳定宽高；吸附动画逐帧调用 move 时显式带固定宽高，避免 125% 缩放下逐帧回写引起尺寸漂移。`floatEdge` 只保留 `left` / `right` / 空，`normalizePrefs`、`applyRemotePrefs` 与主窗口 `bounds` 消息都用 `normalizeFloatEdge` 过滤旧的上 / 下边缘值。**v2.6.2 满高侧边栏**：窗口端维护 `restoreBounds`（未贴边恢复几何）；`snappedFloatTarget(side,width,area)` 生成 `{x:贴边, y:area.top, width, height:area.height}`；`settleBounds` 首次贴边时记录恢复几何（宽 / 高用维护值而非可能被取整的当前 bounds），贴边 / 离开边缘用 `runSnapTransition` 以 260ms easeOutCubic 同时插值 x / y / width / height，再经 `resizeUntilStable` 收敛到系统取整后的稳定尺寸；贴边内缩放仍保持满高并同步恢复宽度；`fitWindowToWorkArea` 与 450ms 轮询兜底启动 / 恢复 / 重新显示时的满高布局，贴边时宽度取 `restoreWidthValue()`（展开）或 48（窄条）；松手到 settle 的延迟期间 `afterInteractionTimer` 同时拦住轮询与 fit，避免旧 edge 把窗口拉回；主窗口 `showFloatWindow` 在贴边时先用主屏工作区高度满高显示（x 保持保存的贴边位置），`floatBounds` 始终保留恢复几何。 **v2.6.3**：上述几何决策抽到 `src/sidebar-ui.js` 的 12 个共享纯函数（`FLOAT_SNAP_THRESHOLD`、`roundTo4`、`hasHorizontalEdge`、`snappedFloatTarget`、`computeFloatSnap`、`clampFloatToArea`、`floatRestoreWidth`、`persistFloatBounds`、`planFloatSettle`、`applyFloatSettleActual`、`floatNeedsSnapLayout`、`clampFloatWindowToArea`），`window.js` 只负责执行 move / 动画 / 广播，几何分支由 `tests/window-geometry.test.mjs` 覆盖。
-- 独立窗口数据：`window.electron.miniPlayer.getSnapshot()` 提供 playback（标题、歌手、专辑、封面、时长、clock、音量、喜欢）、lyric（lines/currentIndex）、queue（tracks）与 appearance（isDark/accentColor/colors）；`window.electron.nowPlaying.invokeCommand` 执行播放 / 暂停 / 上一首 / 下一首 / seek / setVolume / toggleFavorite；切歌、播放模式、队列下一首 / 移除 / 切换通过窗口消息转给主窗口真实 `ctx.player` / `ctx.playlist` 执行。
-- 窗口与主窗口之间：实测同一插件的两个窗口属于不同 storage partition，`BroadcastChannel` 不互通；改用插件自己的 `ctx.storage`：
-  - 主窗口写 `windowBridge` 快照（seq、prefs、playMode、队列摘要 queueList、专辑 / 时长元数据 queueMeta），仅在分离状态写入；分离时主窗口才启动消息邮箱轮询；`refreshBridgeQueue` 的签名由纯函数 `queueBridgeSignature` 生成，覆盖队列标题、活动项与每首歌的标题 / 歌手 / 专辑 / 时长 / 封面（含回退地址）；
-  - 主窗口另写 `windowQueueSnapshot`（当前活动队列的 id、title、currentTrackId 与 songs 的轻量字段），只有队列或元数据签名变化才更新；队列监听为深度监听，原地增删歌曲也会触发，**仅在分离状态收集队列依赖**（停靠时不再遍历整份歌单）；
-  - 独立窗口写 `windowMailbox` 消息队列，双方轮询（约 280–450ms）。独立窗口在页面报告隐藏时（Page Visibility API）暂停快照 / 位置 / 状态轮询，恢复可见时立即补一次（是否上报取决于宿主）；窗口对队列做轻量哈希签名，不再每轮 `JSON.stringify` 整份队列；暂停且无待超时的乐观值时停止进度 tick。`windowBridge` 序号未变化时不再重复读取 `windowQueueSnapshot`；主窗口的 2 秒窗口存在性检查只在分离状态运行。`prefs` 始终是主窗口唯一写入源，窗口自己的设置变更以消息队列合并回 `prefs`。v2.6.0：窗口判断桥快照变化时同时比较 `seq` 与 `updatedAt`（主窗口插件重载后序号重置也不会漏读）；主窗口在 `visibilitychange` / `focus` 时立即处理一次邮箱；停靠采用握手流程——窗口发送 `dock` 后保持可见并进入 busy，主窗口恢复侧栏并强制写入 `prefs.detached=false` 的最终桥快照，窗口轮询到确认后才隐藏，500ms 未确认自动重试（最多 30 次）。**v2.6.1：`postToMain` 统一对消息做 JSON 快照后再写邮箱**——`settings` 是 Vue reactive，嵌套的 `floatBounds` / `lyricOffsets` 是 Proxy，直接结构化克隆会失败，导致独立窗口改设置 / 收窄条状态同步回主窗口的 `prefs` 消息被静默丢弃；收窄条折叠 / 展开另显式上报 `floatCollapsed`，主窗口 `handleWindowMessage` 的 prefs 合并键含 `floatCollapsed`。`floatCollapsed` 由独立窗口持有，桥上的旧值不会覆盖它；主窗口 `showFloatWindow` 在收起且贴边时以 48px 宽、按展开几何计算贴边 x 打开，`floatBounds` 始终保留展开几何。**v2.6.2：** 贴边满高时 `floatBounds` 继续保存未贴边恢复几何（不写回满高），窗口第一次收到桥上的权威 prefs 时同步 `restoreBounds`；关窗 / 停靠后再分离按贴边满高打开，离开边缘仍回到上次未贴边高度。图标方面新增 `railCollapse`（收窄条：左右向内箭头）与 `dockRight`（停靠：右栏 + 右向箭头）。
-- 持久化：`ctx.storage` 键 `prefs`，值为 `{ width, rotateCover, collapsed, queueCover, lyricsVisible, lyricJumpMode, lyricsTranslation, lyricsRomanization, lyricsFontSize, lyricsLineHeight, lyricsFontFamily, lyricsFontWeight, lyricsTextAlign, lyricOffsets, lyricsPanelBlur, coverBackdropBlur, panelView, themeAccent, themeAccentColor, themeBackgroundOpacity, detached, floatBounds, floatEdge, floatAlwaysOnTop, floatOpacity, floatRadius, floatMini, floatCollapsed }`。旧数据缺字段时自动默认；`lyricOffsets` 按歌曲 ID 保存偏移，归零时删除对应键；`splitRatio`、`lyricsTextShadow`、`lyricsTextStroke`、`lyricsPanelOpacity`、`floatShadow` 已移除，旧 prefs 中的残留值会被忽略；旧 `lyricsFontWeight`（500 / 600）在 `normalizePrefs` 中迁移为 400 / 700；旧 `floatEdge` 中的 `top` / `bottom` 在 v2.6.1 由 `normalizeFloatEdge` 丢弃（`normalizePrefs`、主窗口 `bounds` 消息、窗口端读取统一处理）。
-- 主题扩展：默认 `themeAccent: "host"` 时仍使用宿主 CSS 变量；选中预设 / 自定义时，在 `.ers-root` 上内联覆盖 `--ers-accent` / `--ers-accent-text` / `--ers-on-accent`；独立窗口由 `appearance` 快照提供基础主题，再叠加 prefs 中的强调色与窗口外观。
-- 兼容：EchoMusic >= 2.3.0（`manifest.json` 的 `requires.echoMusicVersion`）；独立窗口功能需要宿主提供 `contributes.windows` / `ctx.windows`（本机 EchoMusic 2.3.4-beta.5 验证）。
-- 无障碍：队列行原生 `button`（队列容器 `role="group"`），进度条 `role="slider"` 并支持键盘，歌词行 `role="button"`，按钮带 `aria-label` / `aria-pressed` / `aria-expanded`，开关 `role="switch"`；右键菜单支持键盘打开 / 方向键导航 / `Esc` 焦点恢复；播放列表切换菜单打开聚焦首项，支持 `↑` / `↓` / `Home` / `End` / `Esc` 并回到切换按钮；歌曲详情弹窗 `aria-modal` + 初始聚焦 + `Tab` 圈定 + 关闭后焦点归位；音量弹层 `role="dialog"`，打开聚焦滑块、`Esc` 焦点回到音量按钮；切换队列期间按钮 `disabled` + `aria-busy`；支持 `prefers-reduced-motion`。
-- 工程化：`node src/build.mjs` 生成入口，`node src/build.mjs --check` 不写盘校验可复现一致；构建前校验共享导出语法、重复导出名、入口导入名称与残留 import；`node --test tests/sidebar-ui.test.mjs tests/build.test.mjs tests/window-geometry.test.mjs` 覆盖纯函数、独立窗口几何与构建产物静态检查；GitHub Actions 的 `CI` 与 `Release` 共用 `.github/workflows/verify.yml`；Release ZIP 只打包安装必需文件（`manifest.json`、`index.js`、`window.js`、`style.css`、`icon.svg`、`echo-plugins.json`、`README.md`、`CHANGELOG.md`、`LICENSE` 与本版 `RELEASE_NOTES-*.md`）；发布与远端校验使用 `v250-test/publish.mjs <version>` / `v250-test/verify-remote.mjs <version>`（均支持 `--dry-run`）。
-
-## 常见问题
-
-**为什么右侧栏底部没有遮住原播放栏？**
-插件使用弹性列与主内容区、原播放栏并排，不覆盖原播放栏；原播放栏保持原有位置、样式与功能，只是宽度随布局收窄。
-
-**切换主题色或深浅色后要重启吗？**
-不需要。默认跟随模式直接使用宿主 `--color-primary`、`--color-primary-text`、`--color-on-primary`、`--text-main` 等变量，主题色或深浅色切换会立即生效；独立窗口会从 `nowPlaying` 的 `appearance` 快照同步。若选了预设 / 自定义强调色，则强调色按所选显示，但深浅色、文字、背景仍跟随宿主。
-
-**歌词翻译 / 罗马音不显示？**
-设置里两个开关默认开启。它们只在宿主歌词快照给出每句 `translated` / `romanized` 时显示；某些歌只有翻译没有罗马音（或反之），没数据的那一项不会预留空行。翻译在完整歌词面板逐句显示，在三行小歌词只在当前句下方显示。
-
-**歌词不显示或显示“歌词加载中…”？**
-确认当前歌曲在 EchoMusic 里能正常显示歌词；插件会订阅宿主歌词更新，歌词拉取完成或切换歌曲后会自动刷新。纯音乐或没有歌词的歌曲会显示“暂无歌词”或宿主返回的提示。播放列表视图信息区高度固定为侧栏的一半；插件会按实测空间自动判断：当“收起小歌词后的信息区高度 + 三行小歌词实际高度（含翻译 / 罗马音与间距）”大于当前可用高度时，才自动隐藏三行小歌词并让信息区收紧上浮，拉高窗口或关掉翻译 / 罗马音即可恢复显示。也可检查设置里的“显示歌词”是否被关闭。空间较紧时插件会自动收紧少量间距，不会切掉底部操作栏。打开完整歌词面板后顶部三行小歌词本来就会隐藏。
-
-**对唱歌曲为什么没有左右分列？**
-EchoMusic 的歌词快照只提供每句的文本、时间与翻译 / 罗马音，没有 Apple Music TTML 的声部字段，插件只能根据歌词文本里的角色标签识别声部：`男：` / `女声：` / `（合）` / `[A]` / `Male:` 等行首或行尾标签，至少出现两个不同单人角色时才会启用。歌词里没有这类标签的对唱歌曲会保持普通居中排版；三行小歌词和折叠窄条始终不参与分列。
-
-**点击歌词会跳走还是打开全屏界面？**
-三行小歌词整条与封面一致：只切换 播放列表 ↔ 歌词面板，**不跳句**，悬停时整块和逐句都没有底色高亮或时间气泡，也不打开全屏歌词页；按设置（单击 / 双击）跳句只在完整歌词面板中的歌词行上生效。仍可从播放信息区的歌词图标按钮打开 EchoMusic 原全屏歌词页。三行小歌词不再支持滚轮浏览，滚轮浏览只保留在完整歌词面板。
-
-**歌词比画面早了或晚了怎么办？**
-把光标移到完整歌词面板顶部区域（或键盘聚焦到工具条按钮）让浮动工具条显示，然后用 `-0.5s / -0.1s / 归零 / +0.1s / +0.5s` 微调。正值让歌词延后，负值让歌词提前；偏移按当前歌曲 ID 记忆，换歌自动恢复各自偏移。它同时作用于当前句高亮和点击 / 双击歌词跳转，不需要重启或重载歌词。设置里的“恢复默认设置”会清空所有歌曲的偏移（可用撤销恢复）。
-
-**超长歌词会一次渲染全部吗？**
-完整歌词面板超过 240 句时只渲染可视区附近（上下各 8 行 overscan）的歌词，滚动到别的位置时再按需替换；当前句自动居中、翻译 / 罗马音变高行、键盘选句和点击跳句仍然工作。240 句以内仍全部渲染。注意这与播放队列的 240 首虚拟滚动是两套独立逻辑。
-
-**独立窗口里为什么现在有专辑 / 时长详情了？**
-v2.3.0 起主窗口通过 `storage` 桥的 `windowQueueSnapshot`（以及 `windowBridge.queueMeta`）把完整活动队列和专辑 / 时长同步给窗口，因此在独立窗口的队列悬停、详情对话框里也能看到专辑与时长。
-
-**独立窗口里切换播放列表会生效吗？**
-会。窗口里的切换通过 `windowMailbox` 命令交给主窗口真实 `ctx.playlist` 执行；主窗口先按需加载该队列的歌曲，再写入 `windowQueueSnapshot`，窗口随后更新显示。主侧栏与独立窗口显示的是同一个活动队列。v2.5.0 起队列桥签名还纳入队列标题与歌曲元数据，重命名播放列表或修改歌曲信息后窗口也会刷新。
-
-**独立窗口重启后位置、大小还在吗？**
-在。每次移动 / 缩放 / 吸附结束后写入 `prefs.floatBounds` / `floatEdge`，重启时按保存值 `ctx.windows.show` 恢复。第一次打开时默认贴近主窗口右侧。多显示器时每次吸附读取窗口所在显示器的可用区域。
-
-**队列会全部渲染吗？**
-240 首以内全部渲染；超过 240 首时自动改为窗口化渲染，仍然可以滚动到任意歌曲，切歌时也会自动定位，搜索与“回到正在播放”同样生效。
-
-**设置保存在哪里？**
-保存在 EchoMusic 插件存储的 `prefs` 键中；窗口通信用的是同一插件存储的 `windowBridge` / `windowMailbox` / `windowQueueSnapshot` 临时键，不参与设置。
+- [使用与设置说明](./docs/USAGE.md)：设置项、操作方式、常见问题
+- [开发与结构说明](./docs/DEVELOPMENT.md)：源码结构、构建、测试与发布
+- [更新日志](./CHANGELOG.md)：各版本改动与实机验证记录
+- [Releases](https://github.com/verssf/echo-right-sidebar/releases)：正式版与 Pre-release
+- [问题反馈](https://github.com/verssf/echo-right-sidebar/issues)
 
 ## 许可证
 
-本项目以 [MIT License](./LICENSE) 开源，Copyright (c) 2026 verssf。
-
-## 问题反馈
-
-- 提交问题：https://github.com/verssf/echo-right-sidebar/issues
-- 查看版本发布：https://github.com/verssf/echo-right-sidebar/releases
+[MIT License](./LICENSE) · Copyright (c) 2026 verssf
