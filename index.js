@@ -387,6 +387,201 @@ const normalizeFloatEdge = (value) => {
   return parts.find((part) => part === "left" || part === "right") || "";
 };
 
+/* ------------------------------------------------------------------ */
+/* 独立窗口几何（纯函数）                                              */
+/* window.js 的贴边 / 恢复 / 持久化 / 兜底逻辑都用这里的纯函数计算，     */
+/* 状态机分支因此可以直接用 node --test 覆盖，不需要 Electron 宿主。     */
+/* ------------------------------------------------------------------ */
+
+const FLOAT_SNAP_THRESHOLD = 26;
+
+// 125% 缩放下非 4 的倍数的窗口宽高会被系统取整后回写，再次当作目标就会每次 +1；
+// 收起 / 展开这类程序化尺寸统一对齐到 4 的倍数，避免反复切换慢慢“长高”。
+const roundTo4 = (value) => Math.max(4, Math.round((Number(value) || 0) / 4) * 4);
+
+const hasHorizontalEdge = (edge) => edge === "left" || edge === "right";
+
+// 贴边侧边栏的完整目标：贴住左 / 右边缘、y = 工作区顶部、高度占满整个工作区。
+const snappedFloatTarget = (side, width, area) => ({
+  x: side === "left" ? area.left : area.left + area.width - width,
+  y: area.top,
+  width,
+  height: area.height,
+});
+
+// 只吸附左 / 右边缘；上 / 下边缘不吸附。贴住左右后由 planFloatSettle 扩成满工作区高度的侧边栏。
+const computeFloatSnap = (bounds, area, threshold = FLOAT_SNAP_THRESHOLD) => {
+  let x = bounds.x;
+  let edge = "";
+  const dLeft = bounds.x - area.left;
+  const dRight = area.left + area.width - (bounds.x + bounds.width);
+  if (dLeft <= threshold && dLeft <= dRight) {
+    x = area.left;
+    edge = "left";
+  } else if (dRight <= threshold) {
+    x = area.left + area.width - bounds.width;
+    edge = "right";
+  }
+  return { x, y: bounds.y, edge };
+};
+
+const clampFloatToArea = (bounds, area) => ({
+  x: clamp(bounds.x, area.left, Math.max(area.left, area.left + area.width - bounds.width)),
+  y: clamp(bounds.y, area.top, Math.max(area.top, area.top + area.height - bounds.height)),
+  width: bounds.width,
+  height: bounds.height,
+});
+
+const floatRestoreWidth = (restoreBounds) =>
+  clamp(roundTo4(restoreBounds.width), FLOAT_MIN_WIDTH, FLOAT_MAX_WIDTH);
+
+// 主窗口保存的 floatBounds 始终是未贴边恢复几何（展开宽度；贴边时 x 记在贴边位置，y / 高度仍是未贴边值）。
+// 贴边时真实窗口是满高侧边栏，不能把满高 / 全宽尺寸写回，否则离开边缘或重启后回不到用户原来的大小。
+const persistFloatBounds = ({ bounds, edge, restoreBounds, area }) => {
+  const side = normalizeFloatEdge(edge);
+  const width = floatRestoreWidth(restoreBounds);
+  const height = clamp(roundTo4(restoreBounds.height), FLOAT_MIN_HEIGHT, FLOAT_MAX_HEIGHT);
+  if (!hasHorizontalEdge(side)) {
+    return { x: bounds.x, y: bounds.y, width, height };
+  }
+  return {
+    x: side === "left" ? area.left : area.left + area.width - width,
+    y: Math.round(restoreBounds.y),
+    width,
+    height,
+  };
+};
+
+/**
+ * settleBounds 的纯决策部分：给定当前 bounds、工作区、上一次提交的 bounds、当前贴边状态与恢复几何，
+ * 算出这次要落到的 edge / target / 是否走动画过渡，以及推进后的未贴边恢复几何。
+ * window.js 只负责执行（move / transition / 广播）。
+ */
+const planFloatSettle = ({ bounds, area, previousEdge, restoreBounds, previous }) => {
+  const prev = previous || null;
+  const dx = prev ? bounds.x - prev.x : 0;
+  const dy = prev ? bounds.y - prev.y : 0;
+  const dw = prev ? bounds.width - prev.width : 0;
+  const dh = prev ? bounds.height - prev.height : 0;
+  const sizeDelta = Math.max(Math.abs(dw), Math.abs(dh));
+  const moved = Math.abs(dx) > 0 || Math.abs(dy) > 0;
+  // 125% 缩放下 Windows 会舍入窗口矩形，移动时宽度可能抖动 1–3px；
+  // 只有明显尺寸变化，或位置没变但尺寸变了，才算真正的 resize。
+  const resized = sizeDelta > 4 || (!moved && sizeDelta > 0);
+  const before = normalizeFloatEdge(previousEdge);
+  const wasSnapped = hasHorizontalEdge(before);
+  let edge = before;
+  let target = { ...bounds };
+  let transition = false;
+  let nextRestore = restoreBounds;
+
+  if (resized) {
+    if (hasHorizontalEdge(edge)) {
+      // 贴边状态缩放：宽度变化后继续贴边并保持满工作区高度；未贴边几何的宽度同步更新。
+      nextRestore = { ...restoreBounds, width: roundTo4(bounds.width) };
+      target = snappedFloatTarget(edge, roundTo4(bounds.width), area);
+      transition = true;
+    } else {
+      target = clampFloatToArea({ ...bounds }, area);
+      nextRestore = {
+        x: target.x,
+        y: target.y,
+        width: roundTo4(target.width),
+        height: roundTo4(target.height),
+      };
+    }
+  } else {
+    const snapped = computeFloatSnap(bounds, area);
+    edge = snapped.edge;
+    if (hasHorizontalEdge(edge)) {
+      if (!wasSnapped) {
+        // 首次贴边（或重新贴边）：记录贴边前的未贴边高度 / y / 宽度，之后离开边缘恢复它。
+        // 宽 / 高取一直维护的恢复几何，而不是当前可能被系统取整 ±2px 的 bounds，避免每次贴边都“长胖”。
+        const width = floatRestoreWidth(restoreBounds);
+        nextRestore = {
+          x: edge === "left" ? area.left : area.left + area.width - width,
+          y: bounds.y,
+          width,
+          height: roundTo4(restoreBounds.height),
+        };
+      }
+      target = snappedFloatTarget(edge, floatRestoreWidth(restoreBounds), area);
+      transition = true;
+    } else if (wasSnapped) {
+      // 离开左 / 右边缘：恢复未贴边高度，纵向停在当前拖拽位置（按恢复高度夹紧）。
+      const width = floatRestoreWidth(restoreBounds);
+      const height = Math.min(
+        roundTo4(restoreBounds.height),
+        Math.max(FLOAT_MIN_HEIGHT, Math.floor(area.height / 4) * 4),
+      );
+      const y = clamp(bounds.y, area.top, Math.max(area.top, area.top + area.height - height));
+      target = { x: bounds.x, y, width, height };
+      nextRestore = {
+        x: target.x,
+        y: target.y,
+        width: roundTo4(target.width),
+        height: roundTo4(target.height),
+      };
+      transition = true;
+    } else {
+      // 未贴边普通移动：保持用户尺寸，刷新未贴边几何。
+      target = { ...bounds };
+      nextRestore = { ...restoreBounds, x: bounds.x, y: bounds.y };
+    }
+  }
+
+  return { edge, target, transition, restoreBounds: nextRestore };
+};
+
+// settle 执行完之后：只有未贴边时才把实际 x / y 写回恢复几何；贴边期间保持贴边前记录的未贴边几何。
+const applyFloatSettleActual = (restoreBounds, edge, actual) =>
+  hasHorizontalEdge(normalizeFloatEdge(edge)) ? restoreBounds : { ...restoreBounds, x: actual.x, y: actual.y };
+
+// 贴边状态下窗口是否已经不再是“满工作区侧边栏 / 48px 窄条”（pollBounds 兜底用）。
+const floatNeedsSnapLayout = (bounds, area, side, width) => {
+  const snappedSide = normalizeFloatEdge(side);
+  if (!hasHorizontalEdge(snappedSide)) return false;
+  const target = snappedFloatTarget(snappedSide, width, area);
+  return (
+    Math.abs(bounds.height - target.height) > 1 ||
+    Math.abs(bounds.y - target.y) > 1 ||
+    Math.abs(bounds.width - target.width) > 1 ||
+    Math.abs(bounds.x - target.x) > 1
+  );
+};
+
+// 未贴边窗口超出工作区时收回工作区（fitWindowToWorkArea 的纯几何部分）。
+// collapsed=true 表示异常状态下仍是窄条却没有贴边，先按展开宽度处理。
+const clampFloatWindowToArea = ({ bounds, area, collapsed = false, expandedWidth = FLOAT_MIN_WIDTH }) => {
+  let next = { ...bounds };
+  let changed = false;
+  const maxHeight = Math.max(1, Math.floor(area.height / 4) * 4);
+  const maxWidth = Math.max(1, Math.floor(area.width / 4) * 4);
+  if (collapsed) {
+    next.width = expandedWidth;
+    changed = true;
+  }
+  if (next.width > area.width + 1) {
+    next.width = Math.min(maxWidth, FLOAT_MAX_WIDTH);
+    changed = true;
+  }
+  if (next.height > area.height + 1) {
+    next.height = Math.min(maxHeight, FLOAT_MAX_HEIGHT);
+    changed = true;
+  }
+  const clampedY = clamp(next.y, area.top, Math.max(area.top, area.top + area.height - next.height));
+  if (clampedY !== next.y) {
+    next.y = clampedY;
+    changed = true;
+  }
+  const clampedX = clamp(next.x, area.left, Math.max(area.left, area.left + area.width - next.width));
+  if (clampedX !== next.x) {
+    next.x = clampedX;
+    changed = true;
+  }
+  return { next, changed };
+};
+
 /**
  * 歌词滚轮平滑滚动的一帧位置：按帧间隔 dt 做指数缓动（帧率无关），
  * 返回当前 scrollTop 应向目标逼近到的位置。

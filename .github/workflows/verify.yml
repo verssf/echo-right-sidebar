@@ -1,0 +1,27 @@
+name: Verify
+
+on:
+  workflow_call:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Validate build exports and reproducibility
+        run: node src/build.mjs --check
+
+      - name: Syntax check built bundles
+        run: |
+          node --check index.js
+          node --check window.js
+
+      - name: Run pure-function, geometry and build tests
+        run: node --test tests/sidebar-ui.test.mjs tests/build.test.mjs tests/window-geometry.test.mjs

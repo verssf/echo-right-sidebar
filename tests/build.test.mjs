@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
 
-test("版本号：package.json、manifest.json 与 v2.6.2 一致", () => {
+test("版本号：package.json 与 manifest.json 一致，且为三段式语义版本", () => {
   const pkg = JSON.parse(read("package.json"));
   const manifest = JSON.parse(read("manifest.json"));
-  assert.equal(pkg.version, "2.6.2");
-  assert.equal(manifest.version, "2.6.2");
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(manifest.version, pkg.version);
   assert.equal(manifest.id, "echo-right-sidebar");
   assert.equal(manifest.main, "index.js");
   assert.equal(manifest.style, "style.css");
@@ -61,5 +61,38 @@ test("共享源码：存在 v2.5.0 新导出且没有重复导出名", () => {
     "songTitle",
   ]) {
     assert.ok(names.includes(expected), `缺少导出 ${expected}`);
+  }
+});
+
+test("共享源码：v2.6.3 窗口几何纯函数导出齐全，并内联进两个入口", () => {
+  const source = read("src/sidebar-ui.js");
+  const names = [];
+  const pattern = /^export\s+(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/gm;
+  let match;
+  while ((match = pattern.exec(source)) !== null) names.push(match[1]);
+  for (const expected of [
+    "FLOAT_SNAP_THRESHOLD",
+    "roundTo4",
+    "hasHorizontalEdge",
+    "snappedFloatTarget",
+    "computeFloatSnap",
+    "clampFloatToArea",
+    "floatRestoreWidth",
+    "persistFloatBounds",
+    "planFloatSettle",
+    "applyFloatSettleActual",
+    "floatNeedsSnapLayout",
+    "clampFloatWindowToArea",
+  ]) {
+    assert.ok(names.includes(expected), `缺少导出 ${expected}`);
+  }
+  for (const name of ["index.js", "window.js"]) {
+    const code = read(name);
+    assert.match(
+      code,
+      /const planFloatSettle = \(\{ bounds, area, previousEdge, restoreBounds, previous \}\) =>/,
+      `${name} 缺少内联的 planFloatSettle`,
+    );
+    assert.match(code, /const clampFloatWindowToArea = \(/, `${name} 缺少内联的 clampFloatWindowToArea`);
   }
 });
