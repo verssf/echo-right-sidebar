@@ -1,6 +1,6 @@
 {
   "name": "echo-right-sidebar",
-  "version": "2.6.3",
+  "version": "2.7.0",
   "private": true,
   "type": "module",
   "description": "EchoMusic 右侧播放栏插件：歌词偏移校准、歌词可读性、长歌词虚拟化、队列与独立窗口增强",

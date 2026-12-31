@@ -1184,6 +1184,9 @@ function createSidebarUI(env) {
   // 独立窗口专用：贴边收窄条状态（windowMode 下由 window.js 持有并控制真实窗口宽度）。
   const windowCollapsedRef = env.windowCollapsed || null;
   const windowEdgeRef = env.windowEdge || null;
+  // 独立窗口专用：停靠握手状态（dockPending）与停靠触发（dockWindow）。
+  const windowDockPendingRef = env.windowDockPending || null;
+  const dockWindow = typeof env.dockWindow === "function" ? env.dockWindow : () => {};
   const setWindowCollapsed =
     typeof env.setWindowCollapsed === "function" ? env.setWindowCollapsed : () => {};
   const readCurrentTrack = () => ctx.player.currentTrack?.value ?? null;
@@ -1353,6 +1356,8 @@ function createSidebarUI(env) {
 
   const setPanel = (panel) => {
     const next = panel === "lyrics" ? "lyrics" : "queue";
+    // v2.6.7-beta.6：关闭「显示歌词」后不再展开下方完整歌词面板（封面 / 查看歌词按钮不生效）。
+    if (next === "lyrics" && !settings.lyricsVisible) return;
     if (next === "lyrics" && viewState.panel !== "lyrics") measureLyricsCompactHeight();
     viewState.panel = next;
     if (settings.panelView !== next) settings.panelView = next;
@@ -1367,6 +1372,17 @@ function createSidebarUI(env) {
         viewState.panel = next;
       }
     },
+  );
+  // v2.6.7-beta.6：设置里关闭「显示歌词」时一并隐藏下方完整歌词面板并回到播放列表；
+  // 重新打开后停留在队列视图，三行小歌词按可用空间正常显示（不再停在已展开的歌词面板里）。
+  const stopLyricsVisibleWatch = watch(
+    () => settings.lyricsVisible,
+    (visible) => {
+      if (visible) return;
+      if (viewState.panel === "lyrics") setPanel("queue");
+      else if (settings.panelView === "lyrics") settings.panelView = "queue";
+    },
+    { immediate: true },
   );
 
   const jumpToLyric = (index) => {
@@ -1467,6 +1483,10 @@ function createSidebarUI(env) {
       let wheelAnimFrame = 0;
       let wheelTarget = 0;
       let wheelAnimLast = 0;
+      // v2.6.7-beta.7：滚轮缓动 / 回位缓动 / 行高补偿自己写 scrollTop 触发的 scroll 事件，
+      // 不能当作用户浏览去重置 3 秒计时，否则回位时间会被拖到 3 秒之后。
+      let wheelWriteUntil = 0;
+      let followAnim = false;
 
       const requestFrame = (cb) =>
         typeof requestAnimationFrame === "function"
@@ -1490,6 +1510,7 @@ function createSidebarUI(env) {
         wheelAnimFrame = 0;
         wheelAnimLast = 0;
         wheelTarget = viewportEl.value?.scrollTop ?? 0;
+        followAnim = false;
       };
       const stepWheelAnimation = (now) => {
         wheelAnimFrame = 0;
@@ -1500,19 +1521,26 @@ function createSidebarUI(env) {
         const current = el.scrollTop;
         const diff = target - current;
         if (Math.abs(diff) < 0.4) {
-          if (target !== current) el.scrollTop = target;
+          if (target !== current) {
+            el.scrollTop = target;
+            wheelWriteUntil = Date.now() + 160;
+          }
           wheelAnimLast = 0;
           wheelTarget = target;
+          followAnim = false;
           return;
         }
         const dt = wheelAnimLast ? clamp(now - wheelAnimLast, 1, 48) : 16;
         wheelAnimLast = now;
         const next = computeWheelScrollStep(current, target, dt);
         el.scrollTop = Math.abs(target - next) < 0.4 ? target : next;
+        wheelWriteUntil = Date.now() + 160;
         if (el.scrollTop !== target) {
           wheelAnimFrame = requestFrame(stepWheelAnimation);
         } else {
           wheelAnimLast = 0;
+          wheelTarget = target;
+          followAnim = false;
         }
       };
       const startWheelAnimation = () => {
@@ -1658,19 +1686,28 @@ function createSidebarUI(env) {
           // 面板里的歌词行因为翻译 / 罗马音而高度不一，用真实 DOM 位置居中
           target = Math.max(0, top - (el.clientHeight - node.offsetHeight) / 2);
         }
-        programmaticUntil = Date.now() + 800;
-        // 页面隐藏 / 最小化或窗口失焦时浏览器会暂停平滑滚动，歌词会停在旧位置；
-        // 这类情况下改用即时滚动，恢复窗口时当前句已经在正确位置。
-        const canAnimate = document.visibilityState === "visible" && document.hasFocus();
-        const behavior = smooth && canAnimate ? "smooth" : "auto";
-        try {
-          el.scrollTo({ top: target, behavior });
-        } catch {
-          el.scrollTop = target;
+        programmaticUntil = Date.now() + 300;
+        // v2.6.7-beta.7：回位 / 跟随改用和滚轮同一套 rAF 缓动，不再依赖原生 smooth 滚动——
+        // 原生 smooth 在窗口失焦时会被浏览器直接跳到位（动画消失），也会被虚拟滚动的行高补偿打断；
+        // rAF 动画期间写 scrollTop 产生的 scroll 事件由 wheelWriteUntil 吞掉，不会重置 3 秒计时。
+        const canAnimate = document.visibilityState === "visible";
+        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+        const targetTop = clamp(target, 0, maxScroll);
+        if (smooth && canAnimate && Math.abs(targetTop - el.scrollTop) > 1) {
+          followAnim = true;
+          wheelTarget = targetTop;
+          startWheelAnimation();
+          return;
         }
-        // 虚拟模式平滑滚动时让 scroll 事件驱动渲染范围变化，避免跨越大段歌词时
-        // 只渲染终点附近的行、滚动途中出现空白；即时滚动则直接同步范围。
-        if (isVirtualPanel.value && !smooth) scrollTop.value = target;
+        followAnim = false;
+        try {
+          el.scrollTo({ top: targetTop, behavior: "auto" });
+        } catch {
+          el.scrollTop = targetTop;
+        }
+        wheelWriteUntil = Date.now() + 160;
+        // 即时滚动（含虚拟模式）直接同步渲染范围。
+        if (isVirtualPanel.value) scrollTop.value = targetTop;
       };
 
       const measureRenderedHeights = () => {
@@ -1703,17 +1740,20 @@ function createSidebarUI(env) {
           if (delta) {
             instance.scrollTop = Math.max(0, instance.scrollTop + delta);
             scrollTop.value = instance.scrollTop;
+            // v2.6.7-beta.7：行高补偿写入 scrollTop 产生的 scroll 事件不算用户浏览。
+            programmaticUntil = Math.max(programmaticUntil, Date.now() + 200);
           }
         });
       };
 
+      // v2.6.7-beta.6：完整歌词面板手动浏览后 3 秒无操作回到当前句（原 5 秒，用户要求 2.5s → 3s）。
       const markBrowsing = () => {
         browsing.value = true;
         clearBrowseTimer();
         browseTimer = setTimeout(() => {
           browseTimer = 0;
           browsing.value = false;
-        }, 5000);
+        }, 3000);
       };
 
       watch(browsing, (value) => {
@@ -1830,6 +1870,9 @@ function createSidebarUI(env) {
         else if (event.deltaMode === 2) delta *= el.clientHeight;
         if (!delta) return;
         const max = Math.max(0, el.scrollHeight - el.clientHeight);
+        // v2.6.7-beta.7：用户滚轮打断正在进行的回位缓动，从当前滚动位置重新累计，
+        // 避免把新的滚轮量叠加到回位目标上。
+        if (followAnim) stopWheelAnimation();
         // 累积滚轮目标并用 rAF 缓动逼近：连续滚轮会叠加成顺滑的滑动，而不是每次瞬时跳一行。
         const base = wheelAnimFrame ? wheelTarget : el.scrollTop;
         wheelTarget = clamp(base + delta, 0, max);
@@ -1843,7 +1886,11 @@ function createSidebarUI(env) {
           scrollTop.value =
             event?.currentTarget?.scrollTop ?? viewportEl.value?.scrollTop ?? scrollTop.value;
         }
-        if (Date.now() < programmaticUntil) return;
+        // v2.6.7-beta.7：程序化滚动（滚轮缓动 / 回位缓动 / 行高补偿）自身触发的 scroll 不算用户浏览，
+        // 不再重置 3 秒计时；回位途中也不会被误判成新的手动浏览而反复触发回位。
+        const now = Date.now();
+        if (now < programmaticUntil || now < wheelWriteUntil) return;
+        if (followAnim) return;
         markBrowsing();
       };
 
@@ -2884,8 +2931,27 @@ function createSidebarUI(env) {
               },
               [renderIcon("lyrics", 21)],
             ),
+            // v2.6.4：第 5 个快捷按钮在两种状态下同位——停靠时是“分离为独立窗口”，独立窗口里是“停靠回主界面右侧”。
             windowMode
-              ? null
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    class: classNames(
+                      "ers-btn",
+                      "ers-action-btn",
+                      "ers-action-dock",
+                      windowDockPendingRef?.value && "is-busy",
+                    ),
+                    title: windowDockPendingRef?.value ? "正在停靠…" : "停靠回主界面右侧",
+                    "aria-label": "停靠回主界面右侧",
+                    "aria-busy": windowDockPendingRef?.value ? "true" : undefined,
+                    "data-ers-action": "dock",
+                    disabled: Boolean(windowDockPendingRef?.value),
+                    onClick: () => dockWindow(),
+                  },
+                  [renderIcon("dockRight", 21)],
+                )
               : h(
                   "button",
                   {
@@ -4295,7 +4361,10 @@ function createSidebarUI(env) {
       );
       const coverSize = computed(() => {
         if (rootHeight.value <= 0) return 132;
-        return clamp(Math.round(baseNowHeight.value * (squeezed.value ? 0.25 : 0.27)), 52, 168);
+        // v2.6.7-beta.4：带翻译 / 罗马音且分栏偏紧（ers-subs-compact）时再收一点封面（0.25 → 0.21，约 102 → 86px），
+        // 让 50/50 布局下 compactNowHeight + stripNeedHeight 回到 baseNowHeight 以内，三行小歌词照常显示不再被自动隐藏。
+        const factor = squeezed.value ? (subsCompact.value ? 0.21 : 0.25) : 0.27;
+        return clamp(Math.round(baseNowHeight.value * factor), 52, 168);
       });
       const themeAccentColor = computed(() => {
         const preset = THEME_ACCENT_PRESETS.find((item) => item.id === settings.themeAccent);
@@ -4573,6 +4642,11 @@ function createSidebarUI(env) {
     }
     try {
       if (typeof stopPanelWatch === "function") stopPanelWatch();
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (typeof stopLyricsVisibleWatch === "function") stopLyricsVisibleWatch();
     } catch {
       /* ignore */
     }

@@ -2,6 +2,207 @@
 
 右侧播放栏插件 `echo-right-sidebar` 的版本记录。完整发布页见 [GitHub Releases](https://github.com/verssf/echo-right-sidebar/releases)；v2.2.0 及以前的记录见历史 Release。
 
+## v2.7.0 — 2026-12-31
+
+> 本版本把 v2.6.3 之后的所有改动合并为正式版（含 v2.6.4–v2.6.6 与 v2.6.7-beta.1～beta.7 的全部修复 / 功能；beta 的逐条过程记录保留在下方）。正式版自本版起使用 X.Y.Z 版本号，后续迭代只作为下一版本的 beta。
+
+- 独立窗口拖动由插件接管：靠近 / 拖离边缘实时吸附 + 约 260ms 四边过渡（rAF 非阻塞）、拖离 1:1 跟手、贴边宽度取「侧栏宽度」、贴边外框内边距全 0、收窄条 / 展开缓动、快捷操作行第 5 位停靠按钮、去掉右上角重复停靠按钮（迷你模式保留）、panelView 本地持有防抽搐、拖离边缘锚定。
+- 歌词：带翻译 / 罗马音时三行小歌词不再被自动隐藏（封面 0.21 系数 + strip gap 3px）；关闭「显示歌词」隐藏完整歌词面板并回队列，重开恢复三行小歌词；滚轮浏览 3 秒回位（rAF 缓动、内部滚动不重置计时、回位中滚轮可打断续滚）。
+- 验证：`build --check` 75 个共享导出；三份测试 77 项通过；完整实机记录见下方 v2.6.7-beta.1～beta.7 各节与 `RELEASE_NOTES-v2.7.0.md`。
+
+## v2.6.7-beta.7 — 2026-12-31
+
+### 修复：滚轮浏览后回位超过 3 秒 / 回位动画有时消失
+
+- **回位超过 3 秒**：`onScroll` 把滚轮 rAF 缓动过程中写 `scrollTop` 触发的 scroll 事件也当成“用户滚动”，每次都 `markBrowsing()` 重置 3 秒定时器，实际回位被拖到「缓动结束 + 3 秒」。现在 `stepWheelAnimation` / `scrollToIndex` 写 `scrollTop` 时记录 `wheelWriteUntil = Date.now() + 160`，`onScroll` 在 `programmaticUntil` 或 `wheelWriteUntil` 时间窗内直接忽略（虚拟滚动的行高补偿也会顺延 `programmaticUntil`），3 秒严格从最后一次滚轮 / 键盘 / 滚动输入起算。
+- **回位动画有时消失**：`scrollToIndex` 原来用原生 `el.scrollTo({ behavior: "smooth" })` 并把 `document.hasFocus()` 作为条件——窗口失焦时退化成 `behavior: "auto"` 瞬间跳到位；长歌词虚拟滚动的行高补偿写 `scrollTop` 也会打断原生平滑滚动。现在「回位 / 跟随」改走和滚轮同一套 rAF 指数缓动（`followAnim = true; wheelTarget = targetTop; startWheelAnimation()`），只要页面 `visibilityState === "visible"` 就有动画，不再看窗口焦点；用户滚轮会 `stopWheelAnimation()` 打断回位并从当前位置续滚。
+- 其余不变。`tests/build.test.mjs` 新增静态断言 → 三份测试 76 → **77** 项。
+
+### 实机验证（v2.6.7-beta.7）
+
+- 环境：Windows + EchoMusic 2.3.4-beta.5，`plugins.list()` 确认 2.6.7-beta.7；主侧栏 260×818、`panelView=lyrics`、`lyricsVisible=true`；页面 `document.hasFocus()` 为 `false`（失焦状态）、`visibilityState=visible`；前置窗口后 rAF 正常。
+- **3 秒回位（3 次）**：`WheelEvent deltaY=600` 后 scrollTop `2212.8 → 2598.4`（滚轮缓动 0.42s 内结束）；回位开始时间 `3043 / 3039 / 3015 ms`（从滚轮事件起算，约 3.0 秒，不再 >3 秒）。回位为 rAF 缓动：`2993ms 2598.4 → 3023ms 2488.8 → 3054ms 2414.4 → 3100ms 2348 → 3131ms 2296 → … → 3385ms 2212.8`（约 0.36s 逐帧回到当前句，10 个不同采样值）。失焦状态下同样有动画。
+- **回位中滚轮打断**：回位进行到 `2413.6` 时再滚 `deltaY=500` → 从当前位置继续滚到 `2598.4`，新的回位在第二次滚轮后约 3.37s（≈3.0s 开始 + 0.36s 缓动）完成。
+- **回归**：面板 `lyrics ↔ queue` 切换正常（nowH 286/409）；prefs 与 `prefs-before-v267b7.json` 完全一致。
+- 收尾：优雅退出 → 普通启动：4 进程、9222 关闭、`plugins:safe-mode=false`、`plugins:active-session` 含 `echo-right-sidebar`（19:41:28）、prefs 落盘一致。
+- 实机脚本：`v250-test/v267b7-browse-3s-test.js`、`v250-test/v267b7-wheel-interrupt-test.js`；快照 `v250-test/prefs-before-v267b7.json`。
+
+## v2.6.7-beta.6 — 2026-12-31
+
+### 修复：展开大歌词时关闭「显示歌词」没有隐藏歌词面板；滚轮浏览回位 5 秒 → 3 秒
+
+- **关闭「显示歌词」要隐藏下方完整歌词面板并回到队列**：此前在完整歌词面板展开时把设置里的「显示歌词」关掉再打开，歌词面板仍留在界面上（与设置说明「关闭后隐藏三行歌词条、折叠窄条竖排歌词和下方歌词面板」不符），三行小歌词也就一直不显示。现在 `createSidebarUI` 新增 `stopLyricsVisibleWatch = watch(() => settings.lyricsVisible, …, { immediate: true })`：`lyricsVisible=false` 且正在歌词面板时 `setPanel("queue")`（同步 `panelView`），面板立即隐藏、信息区按内容收紧；重新打开后停在队列视图，三行小歌词按实测空间正常展开。`setPanel("lyrics")` 在 `!settings.lyricsVisible` 时直接 return（关闭显示歌词时点封面 / 「查看歌词」不再能展开歌词面板）。
+- **滚轮浏览回位定时 5 秒 → 3 秒**：`LyricsWindow` 的 `markBrowsing()` 里 `browseTimer` 从 5000ms 改为 3000ms；完整歌词面板手动浏览后 3 秒无操作回到当前句。
+- 其余不变。`tests/build.test.mjs` 新增静态断言 → 三份测试 75 → **76** 项。
+
+### 实机验证（v2.6.7-beta.6）
+
+- 环境：Windows + EchoMusic 2.3.4-beta.5，`plugins.list()` 确认 2.6.7-beta.6，主侧栏 260×818。
+- **主窗口**：队列（strip 展开 78px、nowH 409）→ 展开大歌词（`panel=lyrics`、`is-now-compact`、nowH 325、歌词面板 487px）→ 设置里关闭「显示歌词」→ `panel=queue`、歌词面板 0、nowH 325；重新打开 → `panel=queue`、nowH 409、strip 展开 78px。关闭状态下点封面保持 `queue`。队列视图里开关同样正常（关：nowH 325 + strip 收起；开：nowH 409 + strip 展开）。
+- **带翻译**（临时给当前歌曲注入 `translated` 后重载清除）：`ers-subs-compact`、nowH 286、cover 86；大歌词展开时关 → `panel=queue`、nowH 325、cover 102、歌词面板 0；再开 → nowH 409、cover 86、strip 97px（含翻译行）展开。
+- **独立窗口**：分离窗口（root 816）大歌词展开（nowH 325）→ 宿主设置关 → 窗口自动 `panel=queue`、歌词面板 0、nowH 325；开 → `panel=queue`、nowH 408、strip 展开 78px。
+- **滚轮 3 秒回位**：完整歌词面板 `WheelEvent deltaY=600` 后 scrollTop 0→595，2.5s 时仍停在 595；约 3.3s 开始回位（后台定时器 1s 节流）→ 1383（当前句居中）；另一轮 1311 → 1506 同样在约 3.0~3.6s 开始回位 → 1311。
+- 收尾：prefs 还原（`prefs-before-v267b6.json`）→ 重载 → 优雅退出 → 普通启动：4 进程、9222 关闭、`plugins:safe-mode=false`、`plugins:active-session` 含 `echo-right-sidebar`、prefs 落盘一致（`panelView=lyrics`、`lyricsVisible=true`、`detached=false`、`floatBounds {1152,67,384,672}`）。
+- 实机脚本：`v250-test/v267b6-lyrics-toggle-test.js`、`v250-test/v267b6-browse-3s-test.js`；快照 `v250-test/prefs-before-v267b6.json`。
+
+## v2.6.7-beta.5 — 2026-12-31
+
+### 修复：独立窗口点封面切歌词面板来回抽搐；拖离过渡改为「贴边侧边缘锚定」更丝滑
+
+- **抽搐**：独立窗口的 `settings` 是桥快照回声。点封面 → `setPanel` 改 `settings.panelView` → `stopSettingsWatch` 发 prefs 给主窗口 → 主窗口写新桥；期间 `pollBridge → applyRemotePrefs` 若读到旧桥（`panelView` 还是旧值），`Object.assign(settings, merged)` 把 `panelView` 改回去 → `stopPanelWatch` 又把 `viewState.panel` 翻回 → 「展开→回缩→再展开」。修复：`window.js` 新增 `localPanelView / localPanelViewAt / LOCAL_PANEL_HOLD_MS(1500)`，`watch(() => settings.panelView)` 记录本地主动修改；`applyRemotePrefs` 合并前若桥值 ≠ 本地且 < 1500ms → `merged.panelView = localPanelView`；桥回声一致时清掉记录（与 `floatCollapsed` 的「窗口持有」同思路）。
+- **拖离丝滑**：beta.3 把 x 直接设成自由窗口的 x（`baseX + dx`，`baseX = 屏幕右缘 − 浮动宽`）；右贴边越界瞬间 x 1276→1212 而宽仍 260 → **右缘从 1536 瞬跳 ~124px**（浮动宽 384 时）。修复：`animateWindowBounds` 的 live 分支带 `anchor`（离开时的贴边侧 `winDrag.leaveFrom`）：右贴边离开 → `right = live.x + to.width`（= 屏幕右缘 + dx）→ `x = right − 当前过渡宽`；左贴边 → `x = live.x`；`y = live.y`；宽 / 高照旧缓动。
+- 其余不变：进入吸附 / 换边 / 松手逻辑、26px 阈值、贴边宽度 = 设置值、beta 版本规则。`tests/build.test.mjs` 新增静态检查 → 三份测试 74 → **75** 项。
+
+### 实机验证（v2.6.7-beta.5）
+
+- 环境：2.6.7-beta.5；独立窗口贴边 `1276,0,260,816`，`panelView=lyrics`，浮动 `384×672`。
+- **封面点击**：点封面 `lyrics → queue` 后连续采样 5 次均 `queue`；再写一份 `panelView=lyrics`、`seq+1` 的假 `windowBridge` 旧回声 → 600ms 后及后续 4 次采样 `data-ers-panel` 仍是 `queue`（修复前会被翻回 lyrics 再翻回 → 抽搐）。
+- **拖离锚定**：贴边态 drag dx=−30 → 采样右缘恒 ~1508（=1536−30+取整），x `1246 → 1237 → … → 1122` 随宽 `262 → 271 → … → 386` 渐变（不再瞬跳），高 `816 → 806 → … → 672`，y=0；松手后 `1122,0,386,672`。
+- 收尾：prefs 还原 → 重载 → 优雅退出 → 普通启动：4 进程、9222 关闭。
+- 实机脚本：`v250-test/v267b5-cover-toggle-race-test.js`、`v250-test/v267b5-leave-anchor-test.js`；快照 `v250-test/prefs-before-v267b5.json`。
+
+## v2.6.7-beta.4 — 2026-12-31
+
+### 修复：三行小歌词在 50/50 布局下被「按实测空间自动隐藏」误收起
+
+- **现象**：主窗口停靠（260×818）与独立窗口贴边（260×816）时，封面下的三行小歌词都不见了（`ers-strip-wrap is-collapsed`、信息区收紧到 ~302、队列上浮）——与「未展开大歌词时上下各 50% + 上方三行小歌词」的设计不符。
+- **实测原因**（`lyricsAutoHidden = baseNowHeight < compactNowHeight + stripNeedHeight`）：rootH 818 → base 409；`compactNowHeight ≈ 302`（封面 102 + meta 44 + 进度 40.8 + 控制 60 + 按钮 34 + 间距）；`stripNeedHeight = 113（三行小歌词 78 + 翻译/罗马音 35）+ 4（gap）= 117`；**302 + 117 = 419 > 409**（差 10px）→ 自动隐藏。带翻译 / 罗马音时 v2.6.0 那套「328 宽 407/408 只余 1px」已不够。
+- **修复**：`coverSize` 计算里 `squeezed && subsCompact`（带翻译 / 罗马音且 baseNowHeight < 430）时系数 `0.25 → 0.21`（409 → 封面 102 → 86px，省 16px）；`style.css` 新增 `.ers-root.ers-subs-compact.is-now-squeezed .ers-strip-wrap { --ers-strip-gap: 3px }`（4→3px；要带 `.is-now-squeezed` 才压得过后面同权重规则）。
+- 结果：主侧栏 818 → `compact 286 + strip 116 = 402 ≤ 409`（操作区底部 401.6）；独立窗口贴边 816 → 401.6 ≤ 408；`nowHeight` 仍为 50%（409 / 408），三行小歌词显示。无翻译 / 罗马音时封面仍是 0.25 不变；展开大歌词（panelView=lyrics）仍 `is-collapsed` 收起 + 上浮（实测 286）。`tests/build.test.mjs` 新增静态检查 → 三份测试 73 → **74** 项。
+
+### 实机验证（v2.6.7-beta.4）
+
+- 主侧栏 260×818：`stripClass: ers-strip-wrap`（非 collapsed）、`nowH 409`、`coverVar 86px`、`stripH 112.8`、`stripGap 3px`、`actionsBottom 401.6 ≤ 409`。
+- 独立窗口贴边 260×816：`stripClass: ers-strip-wrap`、`nowH 408`、`coverVar 86`、`stripGap 3px`、`actionsBottom 401.6 ≤ 408`。
+- 点封面切到完整歌词面板：`data-ers-panel=lyrics`、`stripClass: is-collapsed`、`nowH 286`；切回队列后回到 `nowH 408`、strip 重新显示。
+- 收尾：prefs 还原 → 重载 → 优雅退出 → 普通启动：4 进程、9222 关闭。
+
+## v2.6.7-beta.3 — 2026-12-31
+
+### 过渡动画改 rAF + 非阻塞 move；拖离过渡 1:1 跟手
+
+- **掉帧**：`animateWindowBounds` 原来是 `setTimeout(step, 16)` + 每帧 `await ctx.window.move(...)`（一次 IPC 往返）再排下一帧，实际帧间隔 ~25–30ms。现在改用 `requestAnimationFrame` + `performance.now()` 算进度，每帧 `void ctx.window.move({x,y,width,height})` **不 await**（不等回包）；Promise / token / `cancelSnapAnimation` 契约不变（进入吸附、拖离、settle 的贴边吸入一起受益）。rAF 被暂停（窗口被遮挡 / 最小化）时有 `setTimeout(finish, duration + 120)` 兜底收尾；`cancelSnapAnimation` 同时 `cancelAnimationFrame`。
+- **拖离不跟手**：拖离过渡期间 `onWindowDragMove` 把最新自由候选位置写进 `winDrag.liveTarget`；`animateWindowBounds` 新增可选 `live` 回调——有 live 时 **x / y 直接用 live 目标（1:1 跟指针，不再缓动滞后）**，只有宽 / 高在过渡；进入吸附（live 为空）仍 x / y / 宽 / 高一起缓动。过渡收尾的最终 `move` 用最新 `liveTarget`。
+- 其余不变：260ms easeOutCubic、26px 阈值、贴边宽=设置里的侧栏宽度、松手等过渡收尾后广播。`tests/build.test.mjs` 新增静态检查 → 三份测试 72 → **73** 项。
+
+### 实机验证（v2.6.7-beta.3）
+
+- 环境：Windows + EchoMusic 2.3.4-beta.5，`plugins.list()` 确认 2.6.7-beta.3；`width=260`、浮动 `300×612`。
+- **吸附过渡（~8ms 采样）**：`300×631 → 286×696 → 282×720 → 277×740 → 274×756 → 270×772 → 268×780 → 266×796 → 265×804 → 262×810 → 263×812 → 262×814 → 261×816 → 260×816`（约 15 个不同帧 / 250ms，≈60fps），x 1146 → 1276 同步。
+- **拖离过渡 + 中途再拉指针**：拖离触发后 60ms 再把指针拉 dx=−90 → 采样第一帧 x 已是 `1146`（live 目标，1:1 跟手），宽 / 高在 260ms 内渐变：`289×680 → 290×672 → 294×651 → 297×640 → 298×632 → 299×624 → 300×622 → 301×616 → 302×615 → 302×614 → 302×612`；松手后 prefs `floatEdge:""`、`floatBounds {1146,0,300,612}`。
+- 收尾：prefs 还原 → 重载 → 优雅退出 → 普通启动：9222 关闭、5 进程（独立窗口按快照打开）。实机脚本：`v250-test/v267b3-drag-anim-perf-test.js`；快照 `v250-test/prefs-before-v267b3.json`。
+
+## v2.6.7-beta.2 — 2026-12-31
+
+### 吸附 / 拖离 / 换边：补全四边过渡动画（x、y、宽、高同时插值）
+
+- **问题**：beta.1 的拖动接管里，进入吸附 / 拖离 / 换边都是一次 `ctx.window.move(...)` 一步到位——高度从浮动高（如 600）瞬间跳到 816（或反向瞬间缩回），横向也因为直接吸附到位而没有过渡。
+- **做法**：新增 `runDragTransition(to, edge)`：`cancelSnapAnimation()` → `token = ++snapAnimToken; snapAnimating = true; snapStartedAt = Date.now()` → 从当前实际 bounds 调 `animateWindowBounds(from, to, 260, token)`（逐帧 `ctx.window.move({x,y,width,height})`，easeOutCubic，与 v2.6.2 贴边吸入同款）→ 贴边目标 `resizeUntilStable(to, edge)` 收敛取整；自由目标只做一次收尾 `move(to)`（125% 缩放下对自由宽高的迭代会越取整越大：296 → 298 → 301 → 305）→ 更新 `lastObserved / lastCommitted`。
+- **触发**：`onWindowDragMove` 里 `wantEdge !== winDrag.side` 时改状态并 `void runDragTransition(target, wantEdge)`；`winDrag.transitioning` 期间自由态不再直接跟手（等过渡收尾），拖离过渡结束后再继续跟手；过渡中再次跨阈值会取消旧过渡、从当前实际 bounds 接续（token 防竞争）。
+- **松手**：`finishWindowDrag` 先等过渡收尾（`for (i < 44 && snapAnimating) await sleep(16)`）再读 bounds 广播；`dragEdgeOwned` 期间 `applyRemotePrefs` 不覆盖 `currentEdge / edgeState`。
+- 其余不变：吸附阈值 26px、贴边宽度 = 设置里的侧栏宽度、贴边隐藏缩放手柄、松手立即结算（等动画收尾后立刻广播）。`tests/build.test.mjs` 新增静态检查 → 三份测试 71 → **72** 项。
+
+### 实机验证（v2.6.7-beta.2）
+
+- 环境：Windows + EchoMusic 2.3.4-beta.5，`plugins.list()` 确认 2.6.7-beta.2；用户当前 `width=260`、浮动 `296×608`。
+- **进入吸附过渡**（从浮动 `1166,49,294,606` 拖 +60px 进吸附区 → 目标 `1276,0,260,816`，25ms 采样）：高 `606 → 632 → 707 → 738 → 772 → 789 → 809 → 814 → 816`，宽 `294 → 292 → 279 → 274 → 268 → 267 → 262 → 261 → 260`，x `1166 → 1179 → … → 1276`，y `49 → 43 → 26 → 18 → 11 → 7 → 2 → 1 → 0`。
+- **拖离过渡**（从 `1276,0,260,816` 拖 −30px → 目标 `1210,0,296,608`）：高 `816 → 730 → 683 → 648 → 634 → 615 → 610 → 608`，宽 `260 → 276 → 285 → 290 → 294 → 296 → 298`，x `1276 → 1249 → 1234 → 1223 → 1218 → 1212 → 1210`；松手后 prefs `floatEdge:""`、`floatBounds {1210,0,296,608}`。
+- **中途松手**：拖离过渡进行到 60ms（`1238,0,282,696`）时松手 → 等过渡收尾 → `1210,0,298,608`、prefs `floatEdge:""`。
+- **再吸附**：拖回边缘 → 高 `660 → 707 → 768 → 799 → 815 → 816`，宽 / x 同步回 `260 / 1276` → `afterEnter 1276,0,260,816`、`frameClass=ers-window-frame is-snapped-right`。
+- 收尾：prefs 还原（含原 `detached:true`）→ 重载 → 优雅退出 → 普通启动：9222 关闭、`safe-mode=false`、`active-session` 含插件、主窗口 / 独立窗口 `topmost=False`。
+- 实机脚本：`v250-test/v267b2-drag-anim-test.js`、`v267b2-drag-anim-test2.js`；测试前快照 `v250-test/prefs-before-v267b2.json`。
+
+## v2.6.7-beta.1 — 2026-12-31
+
+> 版本规则（用户 2026-12-31 要求）：之后的迭代先用 `2.6.7-beta.N`，不再一改就升版本号；等用户说“正式发布”时才升回 `2.6.7` 并发布。
+
+### 窗口拖动实时吸附 + 贴边宽度取设置里的侧栏宽度（beta.1）
+
+- **贴边宽度 = 设置里的「侧栏宽度」**：新增 `snapWidthValue() = clamp(roundTo4(settings.width), 260, 440)`；`settleBounds` 的贴边 target 覆盖为 `snappedFloatTarget(edge, snapWidthValue(), area)`，`pollBounds` 的 `widthForSnap`、`fitWindowToWorkArea`、`applyWindowCollapsed` 展开目标宽度都用它。未贴边时窗口宽高照旧自由（`restoreBounds` 的浮动宽高，如 280×600），贴边 / 离开互不影响。贴边时隐藏右下角缩放手柄并拦掉它的 pointerdown（`.is-snapped-* .ers-window-resize-grip { display:none }`）。
+- **拖动全部由插件接管、实时吸附**：`beginWindowDrag` 在 `kind===1` 的 pointerdown 一律接管（`event.stopPropagation()` 拦住宿主 `drag.bind`）；`onWindowDragMove` 用 `baseX + dx` 算自由窗口候选位置，`computeFloatSnap(candidate)` 返回 left/right → 立刻 `ctx.window.move(snappedFloatTarget(edge, snapWidthValue(), area))`（**不松手就吸附**）；仍在吸附区就保持不动；拖离 → 立刻恢复浮动宽高跟手；拖到另一侧 → 直接换边。拖离 / 贴边时把 `restoreBounds` 同步为当前浮动几何（x / y / width / height）。
+- **松手立即收尾**：`onInteractionPointerEnd` 的 `winDrag` 路径走 `finishWindowDrag()`（读实际 bounds → `broadcastBounds(actual, currentEdge)` → 清 `dragEdgeOwned`），不再走 `settleBounds` 的 260ms 定时器；`dragEdgeOwned` 期间 `applyRemotePrefs` 不覆盖 `currentEdge / edgeState`。
+- 移除旧 `snapDrag / beginSnapDrag / onSnapDragMove / endSnapDrag / snapDragConverted`。
+
+### 独立窗口：贴边拖动跟手（拖离即恢复原尺寸，松手立即结算）
+
+- **问题**：贴边时窗口是满工作区高度的侧边栏（816）。宿主的 `ctx.window.drag.bind()` 拖动会话在 pointerdown 时记下窗口 bounds（origin），之后每次 dragMove 都按 `origin.width/height` 设置窗口 —— 拖离过程中窗口始终是 816 满高的一整块，松手后还要再等 260ms（`afterInteractionTimer`）才开始 260ms 的缩回动画，拖起来像一块硬板。
+- **修复**：贴边状态（`currentEdge` 为 left / right 且未收窄）下，可拖动区域的 pointerdown 由插件接管（`beginSnapDrag`）：
+  - `onWindowPointerDownCapture` 里 `beginPointerInteraction` 之后调 `beginSnapDrag(event)`，成功则 `event.stopPropagation()` —— pointerdown 不再到达宿主挂在 `.ers-window-body` / `.ers-window-drag-region` 上的 `drag.bind` 监听，宿主不启动拖动会话。
+  - 插件在 `window` 捕获阶段监听 `pointermove`：指针仍在吸附区（`computeFloatSnap(candidate, area).edge` 为 left / right）时窗口保持不动；**一旦拖离吸附区（>26px）立即 `ctx.window.move` 成未贴边几何（恢复宽度 / 恢复高度、y 夹紧到工作区），随后逐帧跟随指针**；同时对事件目标 `setPointerCapture`，指针滑出窗口也不丢 move。
+  - 转换时把 `currentEdge` / `edgeState` 置空，`settleBounds` 的 `planFloatSettle` 走「未贴边普通移动」分支；再拖回边缘松手仍会按原逻辑吸附回满高。
+  - `onInteractionPointerEnd`：`snapDrag` 激活时结算延迟 `260 → 0`ms（没有宿主拖动会话要收尾），松手立即结算并广播 prefs。
+- 非贴边拖动 / 缩放（resize grip）路径不变（仍走宿主 drag.bind / resize.bind）。
+
+### 实机验证（v2.6.7-beta.1）
+
+- **beta.1 补测（同环境；用户当前 `width=260`、浮动窗口 `280×600`）**：贴边后窗口 `1276,0,260,816`（宽 = 设置 260，不再是浮动宽 280）；缩放手柄 `display:none`；贴边时 drag −10px 不动，−30px 立刻 `1226,0,282,600`（282 为首次 setBounds 取整），−100/+20 → `1156,20,280,600`，松手 prefs `floatEdge:""`、`floatBounds {1156,20,280,600}`；从浮动 `1156,20` 按下拖 +74px（候选 x 1230，距右缘 26）**不松手当场吸附** `1276,0,260,816`，再 +26px 仍贴边，回退到 dx=40 立刻脱离 `1196,20,280,600`，再 +74 又吸附；松手后 `floatEdge:"right"`、`floatBounds {1256,20,280,600}`（恢复几何保留浮动宽 280）。收尾：prefs 还原（`floatBounds {1256,49,280,600}`、`floatEdge right`、`detached false`）→ 普通启动 → `safe-mode=false`、`active-session` 含插件、仅主窗口可见 `topmost=False`。
+- 环境：Windows + EchoMusic 2.3.4-beta.5，`plugins.list()` 确认已加载 2.6.7（调试端口 9222 重启后），工作区 1536×816；`v250-test/v267-snap-drag-test.js` 用合成 PointerEvent（带 screenX/screenY）模拟贴边拖动。
+- **吸附区内不动**：贴右满高窗口 `1180,0,356,816`，pointerdown 后移动 −10px（<26）→ bounds 不变，松手后仍贴边。
+- **拖离即跟手**：pointerdown（screen 1400,300）→ 移到 1370（dx=−30），约 60ms 后 bounds 已是 `1150,0,358,688`（立即恢复 688 高度；宽 358 是 125% 缩放下首次 setBounds 的取整，下一步回到 356）；再移到 1300,320 → `1080,20,356,688`（x 跟 dx、y 跟 dy，夹紧在 0–128）。
+- **松手立即结算**：pointerup 后 0ms 定时器结算（不再等 260ms）；250ms 时 bounds `1080,20,356,688`、`frameClass=ers-window-frame`（无 `is-snapped-*`）、padding 4px；主窗口轮询 mailbox 后 prefs 变为 `floatEdge:""`、`floatBounds={1080,20,356,688}`。
+- **修过的竞态**：第一版在「先小位移（触发一次贴边广播）再拖离」时会失败——桥里旧的 `floatEdge:"right"` 经 `pollBridge → applyRemotePrefs` 把 `currentEdge` 刷回 `"right"`，`settleBounds` 把这次移动当成「贴边状态缩放」吸回满高。已加 `snapDragConverted`：接管期间（含拖离后到结算结束）`applyRemotePrefs` 不覆盖 `currentEdge / edgeState`，`settleBounds` 用 `previousEdge=""` 结算；重跑通过。
+- **再吸附回归**：浮动状态下把窗口挪到距右缘 10px（`1170,20`）→ 自动吸回 `1180,0,356,816`、`floatEdge:"right"`、`floatBounds` 保留恢复几何 `{1180,20,356,688}`。
+- **收尾**：还原 prefs（`floatBounds={1180,62,356,688}`、`floatEdge=right`、`detached=false`）→ 重载 → 优雅退出 → 普通启动：9222 关闭、`plugins:safe-mode=false`、`plugins:startup-session` absent、`plugins:active-session` 含 `echo-right-sidebar`（17:30:14）、prefs 落盘一致；Win32 仅主窗口可见、`topmost=False`。
+- 实机脚本：`v250-test/v267-snap-drag-test.js`；测试前快照 `v250-test/prefs-before-v267.json`。
+
+## v2.6.6 — 2026-12-31
+
+### 独立窗口：贴边时上下左右完整贴满
+
+- **贴边时外框 padding 全收为 0**：v2.6.2 起 `.is-snapped-left` / `.is-snapped-right` 只把贴边那一侧的 4px 透明内边距收到 0，另外三边仍是 4px —— 窗口本体虽是满工作区高度（y=0、h=816），面板上下各留 4px 透明缝、内侧也留 4px（实测 `.ers-root` 在窗口内 x=4、y=4、352×808，窗口底边到 812 就结束）。现在两条规则合并为 `padding: 0`：面板贴满整个窗口（实测窗口 1180,0,356,816 → `.ers-root` 356×816 贴边满高，窗口上下边缘与面板完全重合）。
+- 其余不变：`snappedFloatTarget` 仍是 `y=area.top, height=area.height`；贴边即直角（`border-radius: 0`）；离开边缘仍按恢复高度缓动缩回；收窄条 / 展开缓动、停靠按钮位置均同 v2.6.5。
+
+### 实机验证（v2.6.6）
+
+- 环境：Windows + EchoMusic 2.3.4-beta.5，`plugins.list()` 确认已加载 2.6.6（调试端口 9222 重启后），工作区 1536×816。
+- **贴边贴满**：贴右边缘窗口 bounds `1180,0,356,816`，`getComputedStyle(frame).padding = "0px"`，frame / panel / root 三个 rect 都是 `0,0,356,816`，gapTop / gapBottom / gapLeft / gapRight 全 0，`border-radius: 0px`（v2.6.5 时 root 是 `4,4,352,808`、上下各 4px 缝）。
+- **离开边缘恢复**：合成 pointerdown → `windows.move(700,0)` → pointerup，松手约 0.5s 后 bounds `700,0,356,688`，`padding: 4px`，frameClass 回到 `ers-window-frame`（无 is-snapped），root `4,4,348,680`。
+- **收尾**：还原 prefs（`floatBounds={1180,62,356,688}`、`floatEdge=right`、`detached=false`）→ 重载 → 优雅退出 → 普通启动：9222 关闭、`plugins:safe-mode=false`、`plugins:startup-session` absent、`plugins:active-session` 含 `echo-right-sidebar`（17:20:29）、prefs 落盘一致；Win32 仅主窗口可见、`topmost=False`。
+- 实机脚本：`v250-test/v266-snap-fill-test.js`；测试前快照 `v250-test/prefs-before-v266.json`。
+
+## v2.6.5 — 2026-12-31
+
+> v2.6.4 未单独发布：v2.6.4 的两项改动（收窄条 / 展开缓动、快捷操作行第 5 位停靠按钮）都包含在本版里，一起发布。
+
+### 独立窗口：去掉右上角重复的停靠按钮
+
+- **停靠入口只留快捷操作行第 5 位**：v2.6.4 把「停靠回主界面右侧」放进了快捷操作行（与停靠时主侧栏「分离为独立窗口」同位，相对动作行中心 +84px），但右上角原有的停靠小按钮还在，独立窗口里成了两个停靠按钮。现在右上角不再渲染它。
+- **迷你模式例外**：迷你模式会隐藏 `.ers-actions`（`ers-window-mini .ers-actions { display:none }`），那是唯一没有操作行的状态；`src/window.js` 的 chrome 停靠按钮改为 `settings.floatMini ? … : null`，只在迷你模式显示这颗 26px 的停靠小按钮。
+- **「收为窄条」按钮位置**：v2.6.4 起它在停靠按钮左侧（`right: 38px`）；现在右上角常规只有它，改为 `right: 6px` 贴最右；迷你模式（右上角仍有停靠按钮）时用外壳新增的 `is-window-mini` class 保持 `right: 38px`。
+- 其他不变：收窄条 / 展开的 260ms easeOutCubic 缓动、停靠握手、`floatCollapsed` / `floatBounds` 语义、prefs 结构全部同 v2.6.4。
+
+### 实机验证（v2.6.5）
+
+- 环境：Windows + EchoMusic 2.3.4-beta.5，`plugins.list()` 确认已加载 2.6.5（调试端口 9222 重启后），工作区 1536×816。
+- **常规模式只有 1 个停靠按钮**：贴右边缘满高窗口（1180,0,356,816）里 `[data-ers-action="dock"]` 共 1 个（快捷操作行第 5 位，title「停靠回主界面右侧」），可见的也是这 1 个；`.ers-window-dock:not(.ers-window-collapse)` 不存在（`chromeDock:false`）；`[data-ers-action="collapse-window"]`（收为窄条）在右上角、`right: 6px`；`.ers-actions` 为 `display:flex`，5 个按钮（第 5 个 `dock`，相对动作行中心 +84px）。
+- **动画与停靠不变**：重跑收窄采样 9 帧 `192 → 155 → 116 → 92 → 76 → 62 → 55 → 51 → 48`（x 1345 → 1488，右缘恒 1536；中途 frameClass 含 `is-collapsed-window is-window-animating`，rail 右缘 48px），展开 9 帧 `210 → 252 → 292 → 315 → 332 → 344 → 352 → 355 → 356`；收窄后 `1488,0,48,816`、展开回 `1180,0,356,816`，`floatCollapsed` / `floatBounds` 语义不变；点快捷操作行第 5 位 dock → `disabled` +「正在停靠…」+ `aria-busy=true` → 主窗口 `detached=false`、主侧栏 260px。
+- **迷你模式**：把 `floatMini=true` 写进 prefs 并重载主页面读入后分离 → `rootClass` 含 `ers-window-mini`、`frameClass` 含 `is-window-mini`、`.ers-actions` 为 `display:none`；此时 `[data-ers-action="dock"]` 共 2 个但可见的只有右上角 chrome 那 1 个（`chromeDock:true`），收为窄条按钮 `right: 38px`（让到停靠按钮左侧）；点它仍能停靠回主界面（`detached=false`）。
+- **收尾**：还原 prefs（`floatMini=false`、`width=260`、`panelView=queue`、`floatBounds={1180,75,356,688}`、`floatEdge=right`、`floatCollapsed=false`、`detached=false`）→ 重载 → 优雅退出 → 普通启动：9222 关闭、`plugins:safe-mode=false`、`plugins:startup-session` absent、`plugins:active-session` 含 `echo-right-sidebar`、prefs 落盘一致（16:54:26）；Win32 仅主窗口可见、`topmost=False`。
+- 实机脚本：`v250-test/v265-chrome-dock-test.js`（另复用 `v264-collapse-anim-test.js`、`v264-dock-action-click.js`）；测试前快照 `v250-test/prefs-before-v265.json`。
+
+## v2.6.4 — 2026-12-31
+
+### 独立窗口：收窄条 / 展开加入缓动过渡
+
+- **收窄条不再一步跳成 48px**：`applyWindowCollapsed(true)` 改走与贴边相同的 `runSnapTransition`（260ms easeOutCubic 同时插值 x 与宽度，结束后 `resizeUntilStable` 收敛到宿主取整后的 48px 满高窄条）；展开（`applyWindowCollapsed(false)`）同样缓动加宽回收起前的宽度，并把展开 UI 提前切回让面板随 CSS 淡入，和主侧栏展开一致。`prefers-reduced-motion` 时仍直接到位。
+- **动画期间样式**：新增 `windowAnimating` 状态（窗口外壳 `.is-window-animating`）：收窄过程中 rail 固定 48px 宽并贴住窗口不动的一侧（右侧贴边固定右缘、左侧贴边固定左缘），不会跟着窗口中心漂移；动画期间隐藏顶部 chrome 与缩放抓手，避免窗口还在 48px 宽时被裁出半截按钮。
+- **状态与几何不变**：`floatCollapsed` 仍由窗口持有并显式上报主窗口；`floatBounds` 仍只保存未贴边恢复几何（48px 不写回）；收窄 / 展开被中途打断（例如收窄动画中马上点展开）时用递增序号保证旧过渡不会清掉新过渡的标记。
+
+### 独立窗口：停靠按钮与「分离为独立窗口」同位
+
+- 独立窗口展开时，快捷操作行第 5 个按钮（停靠时「分离为独立窗口」所在的位置）变为「停靠回主界面右侧」（`dockRight` 图标，`data-ers-action="dock"`，停靠握手进行中禁用并显示「正在停靠…」）。
+- 右上角原有的停靠小按钮保留（迷你模式下快捷操作行隐藏时仍可停靠）。
+- `createSidebarUI` 的窗口模式新增 `windowDockPending` / `dockWindow` 环境项，`src/window.js` 传入 `dockPending` 与 `dock`。
+### 实机验证（v2.6.4）
+
+- 环境：Windows + EchoMusic 2.3.4-beta.5，已安装插件版本 2.6.4（`plugins.list()` 确认），工作区 1536×816、125% 缩放。
+- **收窄条动画**：贴右边缘的满高窗口（bounds 1180,0,356,816）点「收为窄条」后，从约 55ms 起逐帧采样到 10 个不同尺寸：宽 204 → 164 → 127 → 100 → 80 → 67 → 59 → 52 → 50 → 48（全段约 250ms，easeOutCubic），x 同步 1332 → 1488、右缘恒为 1536；动画中 `frameClass` 为 `ers-window-frame is-snapped-right is-collapsed-window is-window-animating`，rail 固定在右缘 48px（左 210 → 右 258 = 窗口内宽）、chrome `display:none`；结束于 1488,0,48,816，`floatCollapsed=true`、`floatBounds` 仍为 1180,128,356,688（48 没有写回）。
+- **展开动画**：点窄条展开后逐帧 199 → 243 → 278 → 304 → 323 → 338 → 347 → 352 → 356（约 190ms 到达 356），结束回到 1180,0,356,816，`floatCollapsed=false`、`floatBounds` 不变；动画中 `frameClass` 为 `ers-window-frame is-snapped-right is-window-animating`（已不是 `is-collapsed-window`）。
+- **中途打断**：收窄动画进行到宽 122（x 1415）时立刻点展开，1s 后回到 1180,0,356,816，`frameClass` 不再带 `is-window-animating`、`floatCollapsed=false`，无残留状态。
+- **停靠按钮同位**：停靠时主侧栏快捷操作行 5 个按钮，第 5 个为 `detach`（相对动作行中心 +84px）；独立窗口展开时第 5 个为 `dock`（相对中心 +84px，34×34，title / aria「停靠回主界面右侧」），右上角 chrome 停靠小按钮仍在（`.ers-window-dock:not(.ers-window-collapse)`）。点击新按钮：立即 `disabled` + title「正在停靠…」+ `aria-busy=true`，约 1s 后主窗口 `detached=false`、主侧栏恢复 260px（`rootClass` 展开、`--echo-right-sidebar-width:260px`、`floatCollapsed=false`）；再次分离仍以满高展开状态（1180,0,356,816）打开，未变成窄条。
+- **收尾**：还原测试前 prefs（`width=260`、`panelView=queue`、`floatBounds={1180,128,356,688}`、`floatEdge=right`、`floatCollapsed=false`、`detached=false`）并重载页面确认；优雅退出后普通启动：9222 关闭、`plugins:safe-mode=false`、`plugins:startup-session` 无、`plugins:active-session` 含 `echo-right-sidebar`、prefs 落盘一致；Win32 仅主窗口可见、`topmost=False`，无可见插件窗口。
+- 本次实机脚本：`v250-test/v264-collapse-anim-test.js`、`v264-collapse-interrupt-test.js`、`v264-main-actions.js`、`v264-dock-action-click.js`；测试前快照 `v250-test/prefs-before-v264.json`。
+
 ## v2.6.3 — 2026-12-30
 
 ### 独立窗口几何纯函数化

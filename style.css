@@ -2522,13 +2522,10 @@
   transition: padding 0.22s var(--ers-ease);
 }
 
-/* 贴到屏幕左/右边缘：贴边一侧的透明内边距收为 0，真正贴住边缘 */
-.ers-window-frame.is-snapped-left {
-  padding-left: 0;
-}
-
+/* 贴到屏幕左 / 右边缘：外框的透明内边距全部收为 0，上下左右完整贴满（v2.6.6） */
+.ers-window-frame.is-snapped-left,
 .ers-window-frame.is-snapped-right {
-  padding-right: 0;
+  padding: 0;
 }
 
 /* 收窄条：窗口真实宽度就是 46px，外框内边距收为 0；rail 填满整窗 */
@@ -2548,6 +2545,30 @@
 .ers-window-frame.is-collapsed-window .ers-window-chrome,
 .ers-window-frame.is-collapsed-window .ers-window-resize-grip,
 .ers-window-frame.is-collapsed-window .ers-window-snap-hint {
+  display: none;
+}
+
+/* v2.6.7-beta.1：贴边时宽度统一由设置里的「侧栏宽度」决定，不再提供窗口缩放手柄 */
+.ers-window-frame.is-snapped-left .ers-window-resize-grip,
+.ers-window-frame.is-snapped-right .ers-window-resize-grip {
+  display: none;
+}
+
+/* v2.6.4：收窄条 / 展开的缓动过渡期间（.is-window-animating）：
+   - 窄条 rail 固定 48px 宽，并贴住窗口不动的一侧（右侧贴边固定右缘，左侧贴边固定左缘），
+     窗口收窄时 rail 留在屏幕边缘，而不是跟着窗口中心漂移；
+   - chrome 与缩放抓手先隐藏，避免窗口还在 48px 时被裁出半截按钮。 */
+.ers-window-frame.is-collapsed-window.is-window-animating .ers-rail {
+  width: 48px;
+}
+
+.ers-window-frame.is-collapsed-window.is-window-animating.is-snapped-right .ers-rail {
+  left: auto;
+  right: 0;
+}
+
+.ers-window-frame.is-window-animating .ers-window-chrome,
+.ers-window-frame.is-window-animating .ers-window-resize-grip {
   display: none;
 }
 
@@ -2623,8 +2644,13 @@
     opacity 0.16s ease;
 }
 
-/* 贴住左 / 右边缘时多出的“收为窄条”按钮，放在停靠按钮左侧 */
+/* 贴住左 / 右边缘时多出的“收为窄条”按钮：v2.6.5 起右上角常规只有它，直接贴最右；
+   迷你模式右上角还有停靠小按钮时（.is-window-mini），再让到停靠按钮左侧 */
 .ers-window-dock.ers-window-collapse {
+  right: 6px;
+}
+
+.ers-window-frame.is-window-mini .ers-window-dock.ers-window-collapse {
   right: 38px;
 }
 
@@ -2847,6 +2873,11 @@
 
 .ers-root.ers-subs-compact .ers-actions {
   margin-top: 3px;
+}
+
+/* v2.6.7-beta.4：带翻译 / 罗马音时小歌词与信息区的间距再收 1px（4 → 3）；选择器带上 .is-now-squeezed 提高权重，压过后面的 4px 规则 */
+.ers-root.ers-subs-compact.is-now-squeezed .ers-strip-wrap {
+  --ers-strip-gap: 3px;
 }
 
 .ers-lyrics-sub {
