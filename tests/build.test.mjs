@@ -261,3 +261,13 @@ test("v2.8.0-beta.1：拖拽松手、对唱滚动、贴边宽度、面板同步�
   assert.match(winBuilt, /snapshotBusy/, "构建产物 window.js 缺少快照并发保护");
 });
 
+test("v2.8.0-beta.2：800px 高度无翻译时三行小歌词不再被自动隐藏", () => {
+  const ui = read("src/sidebar-ui.js");
+  assert.match(ui, /export const shouldAutoHideSmallLyrics = /, "缺少三行小歌词自动隐藏判定");
+  assert.match(ui, /shouldAutoHideSmallLyrics\(\s*\r?\n\s*baseNowHeight\.value,/, "RightSidebar 应使用共享自动隐藏判定");
+  const css = read("style.css");
+  assert.match(css, /\.ers-root\.is-now-squeezed:not\(\.ers-subs-compact\) \.ers-now \{\s*\r?\n\s*padding-top: 10px;/, "squeezed 且无翻译时应把顶部间距收到 10px");
+  const indexBuilt = read("index.js");
+  assert.match(indexBuilt, /shouldAutoHideSmallLyrics/, "构建产物 index.js 缺少三行小歌词自动隐藏判定");
+});
+

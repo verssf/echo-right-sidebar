@@ -893,6 +893,12 @@ export const resolveVisibleLyricIndex = (hiddenFlags, targetIndex) => {
   return -1;
 };
 
+/** 三行小歌词按上半区实际可用高度决定是否自动隐藏；0 表示尚未测量完成。 */
+export const shouldAutoHideSmallLyrics = (baseNowHeight, compactNowHeight, stripNeedHeight) =>
+  baseNowHeight > 0 &&
+  compactNowHeight > 0 &&
+  baseNowHeight < compactNowHeight + stripNeedHeight;
+
 /** 队列某一行在可视区是否完整可见（与“回到正在播放”按钮的显示条件一致）。 */
 export const isQueueRowFullyVisible = (position, scrollTop, viewportHeight) => {
   if (!Number.isFinite(position) || position < 0) return false;
@@ -4379,10 +4385,13 @@ export function createSidebarUI(env) {
       const tiny = computed(() => rootHeight.value > 0 && baseNowHeight.value < 300);
       // 按实测空间自动隐藏：收起状态的信息区高度 + 三行小歌词实际高度 > 当前 50% 可用高度时隐藏。
       // 这样独立窗口去掉标题条后能在默认尺寸下显示三行小歌词，而空间不足时仍会自动收起并上浮。
-      const lyricsAutoHidden = computed(() => {
-        if (rootHeight.value <= 0 || compactNowHeight.value <= 0) return false;
-        return baseNowHeight.value < compactNowHeight.value + stripNeedHeight.value;
-      });
+      const lyricsAutoHidden = computed(() =>
+        shouldAutoHideSmallLyrics(
+          baseNowHeight.value,
+          compactNowHeight.value,
+          stripNeedHeight.value,
+        ),
+      );
       const compactNow = computed(
         () => viewState.panel === "lyrics" || !settings.lyricsVisible || lyricsAutoHidden.value,
       );

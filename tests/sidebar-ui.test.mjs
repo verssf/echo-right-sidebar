@@ -30,6 +30,7 @@ import {
   parseLyricRoleTag,
   buildDuetLayout,
   resolveVisibleLyricIndex,
+  shouldAutoHideSmallLyrics,
 } from "../src/sidebar-ui.js";
 
 test("normalizePrefs：空值返回一份独立默认值", () => {
@@ -502,4 +503,12 @@ test("对唱歌词隐藏行：原始行号映射到下一行可见行，末尾�
   assert.equal(resolveVisibleLyricIndex([], 3), 3);
   assert.equal(resolveVisibleLyricIndex([false, false], -5), 0);
   assert.equal(resolveVisibleLyricIndex([false, false], 99), 1);
+});
+
+test("三行小歌词自动隐藏：800px 高度收紧顶部间距后 317+82 可以显示", () => {
+  assert.equal(shouldAutoHideSmallLyrics(400, 317, 82), false);
+  assert.equal(shouldAutoHideSmallLyrics(400, 323, 82), true);
+  assert.equal(shouldAutoHideSmallLyrics(409, 317, 82), false);
+  assert.equal(shouldAutoHideSmallLyrics(0, 317, 82), false);
+  assert.equal(shouldAutoHideSmallLyrics(400, 0, 82), false);
 });

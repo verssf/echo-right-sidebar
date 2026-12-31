@@ -2,6 +2,14 @@
 
 右侧播放栏插件 `echo-right-sidebar` 的版本记录。完整发布页见 [GitHub Releases](https://github.com/verssf/echo-right-sidebar/releases)；v2.2.0 及以前的记录见历史 Release。
 
+## v2.8.0-beta.2 — 2027-01-01
+
+> 基于 v2.8.0-beta.1 的三行小歌词布局修复，以 GitHub Pre-release 发布，不升为正式版。
+
+- 修复主窗口在 800px 内容区高度、无翻译 / 罗马音时三行小歌词被自动隐藏：此前 squeezed 顶部间距 16px，上半区 400px 下内容高度 323px + 三行歌词 82px = 405px，超出 5px 触发自动隐藏。现在 `squeezed` 且未启用 `ers-subs-compact` 时把顶部间距收到 10px，内容高度降为 317px，317 + 82 = 399px ≤ 400px，三行小歌词保留，上半区仍为 50%。
+- 自动隐藏判定抽成共享纯函数 `shouldAutoHideSmallLyrics(baseNowHeight, compactNowHeight, stripNeedHeight)`，补充边界测试；带翻译 / 罗马音时仍沿用既有紧凑布局规则。
+- 验证：`build --check` 78 个共享导出；三份测试 **82/82** 通过。实机：主窗口精确 800px 高度下 `nowHeight=400`、`stripClass=ers-strip-wrap`、`stripHeight=78`、`actionsBottom=399`；独立窗口 260×816 同样显示三行小歌词。
+
 ## v2.8.0-beta.1 — 2027-01-01
 
 > 基于正式版 v2.7.0 的下一版本测试版；以 GitHub Pre-release 发布，不升为正式版。
