@@ -5,7 +5,9 @@ EchoMusic 2.x 的常驻右侧播放栏插件。播放时显示当前歌曲的圆
 > GitHub 仓库：https://github.com/verssf/echo-right-sidebar  
 > 最新版本下载：https://github.com/verssf/echo-right-sidebar/releases/latest  
 
-**v2.7.0**：v2.6.3 之后的整体更新正式版。独立窗口拖动重写——靠近 / 拖离边缘实时吸附 + 约 260ms 四边过渡（rAF 非阻塞、拖离 1:1 跟手）、贴边宽度取设置里的「侧栏宽度」、贴边外框内边距全 0、收窄条 / 展开缓动、快捷操作行第 5 位停靠、去掉右上角重复停靠按钮（迷你模式保留）、修点封面抽搐。歌词：带翻译 / 罗马音时三行小歌词不再被自动隐藏；关闭「显示歌词」隐藏完整歌词面板并回队列、重开恢复；完整歌词面板滚轮浏览 3 秒回位（rAF 缓动、失焦也有动画、内部滚动不重置计时、回位中滚轮可打断续滚）。
+**v2.8.0-beta.1（GitHub Pre-release）**：基于正式版 v2.7.0 的下一版本测试版。修复拖离过渡中提前松手回跳、快速再抓窗口不跟手、对唱歌词隐藏角色行后自动滚动错位、贴边宽度被取整偏移、`panelView` 连续桥更新丢失；新增 125% DPI 宽度精确命中、宽度变化重测三行小歌词、歌词快照翻译/罗马音签名与轮询并发保护。测试版以 Pre-release 发布，不升为正式版；当前正式版仍为 **v2.7.0**。
+
+**v2.7.0（当前正式版）**：v2.6.3 之后的整体更新正式版。独立窗口拖动重写——靠近 / 拖离边缘实时吸附 + 约 260ms 四边过渡（rAF 非阻塞、拖离 1:1 跟手）、贴边宽度取设置里的「侧栏宽度」、贴边外框内边距全 0、收窄条 / 展开缓动、快捷操作行第 5 位停靠、去掉右上角重复停靠按钮（迷你模式保留）、修点封面抽搐。歌词：带翻译 / 罗马音时三行小歌词不再被自动隐藏；关闭「显示歌词」隐藏完整歌词面板并回队列、重开恢复；完整歌词面板滚轮浏览 3 秒回位（rAF 缓动、失焦也有动画、内部滚动不重置计时、回位中滚轮可打断续滚）。
 
 各版本亮点与实机验证记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
@@ -164,7 +166,7 @@ https://github.com/verssf/echo-right-sidebar
 
 ```
 echo-right-sidebar/
-├── manifest.json   插件清单（id: echo-right-sidebar，version: 2.7.0；含 contributes.windows）
+├── manifest.json   插件清单（id: echo-right-sidebar，version: 2.8.0-beta.1；含 contributes.windows）
 ├── index.js        主窗口入口（由 src 内联构建，勿直接改）
 ├── window.js       独立窗口入口（由 src 内联构建，勿直接改）
 ├── style.css       侧栏、歌词、队列、音量、独立窗口外壳与设置面板样式
@@ -176,7 +178,7 @@ echo-right-sidebar/
 ├── README.md       本说明
 ├── CHANGELOG.md    版本更新历史
 ├── docs/screenshots/  README 使用的实机截图（主侧栏 / 歌词面板 / 对唱歌词 / 折叠窄条 / 独立窗口 / 满高侧边栏 / 贴边窄条）
-├── RELEASE_NOTES-v2.7.0.md  本版发布说明（旧版发布说明保留）
+├── RELEASE_NOTES-v2.8.0-beta.1.md  本测试版说明（旧版发布说明保留）
 ├── tests/
 │   ├── sidebar-ui.test.mjs       纯函数测试
 │   ├── window-geometry.test.mjs  独立窗口几何纯函数测试

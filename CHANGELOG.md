@@ -2,6 +2,17 @@
 
 右侧播放栏插件 `echo-right-sidebar` 的版本记录。完整发布页见 [GitHub Releases](https://github.com/verssf/echo-right-sidebar/releases)；v2.2.0 及以前的记录见历史 Release。
 
+## v2.8.0-beta.1 — 2027-01-01
+
+> 基于正式版 v2.7.0 的下一版本测试版；以 GitHub Pre-release 发布，不升为正式版。
+
+- 独立窗口拖动：拖离边缘后仍在 260ms 过渡中松手时，继续按松手时的最新指针位置完成收尾，不再回跳到刚越过阈值的位置；快速松手后再次抓住窗口使用当前过渡预览几何，并用拖拽会话代次防止旧 `finishWindowDrag` 清除新拖拽状态。
+- 贴边宽度：贴边目标宽度严格取设置里的「侧栏宽度」（260–440，2px 步进），不再主动 `roundTo4` 把 270 改成 272；125% DPI 下由 `resizeUntilStable` 按误差反向修正请求值，找不到精确命中值时保留误差最小结果，不向单侧漂移。
+- 对唱歌词：非虚拟完整歌词面板按 `data-ers-lyric-index` 查找实际渲染行，单独角色标记隐藏后不再导致自动居中 / 键盘选行错位或末尾不滚动；新增 `resolveVisibleLyricIndex` 纯函数回归测试。
+- 面板同步：`panelView` 的本地持有只记录真实本地操作，远程桥快照应用期间同步屏蔽 watcher；被暂时压下的远程 `panelView` 在持有期结束后重新核对，不会丢失；清理时同时停止本地 panel watcher 与重核定时器。
+- 歌词布局与窗口同步：根元素宽度变化时防抖重测三行小歌词高度；独立窗口歌词快照签名纳入翻译 / 罗马音内容；`refreshSnapshot()` 与 `pollBounds()` 增加 in-flight 并发保护。
+- 验证：`node src/build.mjs --check` 通过（77 个共享导出）；三份测试 **80/80** 通过；实机确认拖离松手 `x=1032`（不再回到 `1122`）、270px 贴边实测 270px、快速再抓连续跟手、远程 `queue → lyrics → queue` 与旧桥回声均正常。实机记录见 `RELEASE_NOTES-v2.8.0-beta.1.md`。
+
 ## v2.7.0 — 2026-12-31
 
 > 本版本把 v2.6.3 之后的所有改动合并为正式版（含 v2.6.4–v2.6.6 与 v2.6.7-beta.1～beta.7 的全部修复 / 功能；beta 的逐条过程记录保留在下方）。正式版自本版起使用 X.Y.Z 版本号，后续迭代只作为下一版本的 beta。
