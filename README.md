@@ -6,8 +6,8 @@
 [![License](https://img.shields.io/github/license/verssf/echo-right-sidebar)](./LICENSE)
 ![EchoMusic](https://img.shields.io/badge/EchoMusic-%3E%3D2.3.0-2ea043)
 
-> 当前正式版：**v2.7.0**（Latest） · 当前测试版：**v2.8.0-beta.2**（Pre-release）  
-> [下载正式版](https://github.com/verssf/echo-right-sidebar/releases/latest) · [查看测试版](https://github.com/verssf/echo-right-sidebar/releases/tag/v2.8.0-beta.2) · [更新日志](./CHANGELOG.md)
+> 当前正式版：**v2.7.0**（Latest） · 当前测试版：**v2.8.0-beta.3**（Pre-release）  
+> [下载正式版](https://github.com/verssf/echo-right-sidebar/releases/latest) · [查看 beta.3 说明](https://github.com/verssf/echo-right-sidebar/releases/tag/v2.8.0-beta.3) · [更新日志](./CHANGELOG.md)
 
 ## 界面预览
 
@@ -32,7 +32,7 @@
 
 ### 1. Release ZIP（推荐）
 
-1. 打开 [最新正式版 Release](https://github.com/verssf/echo-right-sidebar/releases/latest)，下载 `echo-right-sidebar-2.7.0.zip`。想体验测试版则到 [v2.8.0-beta.2 Pre-release](https://github.com/verssf/echo-right-sidebar/releases/tag/v2.8.0-beta.2) 下载对应 ZIP（测试版功能以该说明为准）。
+1. 打开 [最新正式版 Release](https://github.com/verssf/echo-right-sidebar/releases/latest)，下载 `echo-right-sidebar-2.7.0.zip`。想体验测试版请前往 [v2.8.0-beta.3 Pre-release](https://github.com/verssf/echo-right-sidebar/releases/tag/v2.8.0-beta.3) 下载对应 ZIP（测试版功能以该版本说明为准）。
 2. 在 EchoMusic 打开「设置 → 插件 → 管理面板」，选择本地安装 / 导入插件并选中 ZIP。
 3. 启用「右侧播放栏」；若没有出现，重启一次 EchoMusic。覆盖安装保留原有设置。
 
@@ -44,7 +44,7 @@
 https://github.com/verssf/echo-right-sidebar
 ```
 
-刷新在线插件列表后找到「右侧播放栏」并安装、启用。在线源读取仓库默认分支，beta 提交也会被提前识别；只想用稳定版请选 Latest Release 的 ZIP。
+刷新在线插件列表后找到「右侧播放栏」并安装、启用。官方源读取仓库 `main` 的正式版；beta 发布在独立 `beta` 分支并标记 Pre-release，不更新 `main`，因此不会作为普通用户的稳定更新进入官方源。
 
 ### 3. 手动复制（可选）
 
@@ -54,7 +54,7 @@ https://github.com/verssf/echo-right-sidebar
 
 - EchoMusic **>= 2.3.0**（`manifest.json` 的 `requires.echoMusicVersion`）。
 - 独立窗口需要宿主提供 `contributes.windows` / `ctx.windows` 支持；已在 Windows + EchoMusic 2.3.4-beta.5 / beta.6 实机验证。
-- 其他平台可安装主侧栏功能；独立窗口行为以对应宿主版本为准。
+- 主侧栏代码不依赖 Windows 专属 API；目前仅 Windows 实机验证，macOS / Linux 及其他宿主版本待验证；独立窗口行为以对应宿主版本为准。
 
 ## 开发
 

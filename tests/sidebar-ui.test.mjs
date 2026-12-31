@@ -29,8 +29,6 @@ import {
   LYRICS_TEXT_ALIGN_OPTIONS,
   parseLyricRoleTag,
   buildDuetLayout,
-  resolveVisibleLyricIndex,
-  shouldAutoHideSmallLyrics,
 } from "../src/sidebar-ui.js";
 
 test("normalizePrefs：空值返回一份独立默认值", () => {
@@ -490,25 +488,4 @@ test("队列跟随：上一首仍完整可见时才自动跟随切歌", () => {
   assert.equal(shouldFollowActiveChange(20, 21, 0, 540), false);
   assert.equal(shouldFollowActiveChange(2, -1, 0, 540), false);
   assert.equal(shouldFollowActiveChange(2, Number.NaN, 0, 540), false);
-});
-
-test("对唱歌词隐藏行：原始行号映射到下一行可见行，末尾回落到上一行", () => {
-  const hidden = [true, false, false, true, false];
-  assert.equal(resolveVisibleLyricIndex(hidden, 0), 1);
-  assert.equal(resolveVisibleLyricIndex(hidden, 1), 1);
-  assert.equal(resolveVisibleLyricIndex(hidden, 2), 2);
-  assert.equal(resolveVisibleLyricIndex(hidden, 3), 4);
-  assert.equal(resolveVisibleLyricIndex(hidden, 4), 4);
-  assert.equal(resolveVisibleLyricIndex([true, true], 0), -1);
-  assert.equal(resolveVisibleLyricIndex([], 3), 3);
-  assert.equal(resolveVisibleLyricIndex([false, false], -5), 0);
-  assert.equal(resolveVisibleLyricIndex([false, false], 99), 1);
-});
-
-test("三行小歌词自动隐藏：800px 高度收紧顶部间距后 317+82 可以显示", () => {
-  assert.equal(shouldAutoHideSmallLyrics(400, 317, 82), false);
-  assert.equal(shouldAutoHideSmallLyrics(400, 323, 82), true);
-  assert.equal(shouldAutoHideSmallLyrics(409, 317, 82), false);
-  assert.equal(shouldAutoHideSmallLyrics(0, 317, 82), false);
-  assert.equal(shouldAutoHideSmallLyrics(400, 0, 82), false);
 });

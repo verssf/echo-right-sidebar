@@ -6,7 +6,7 @@
 
 ```text
 echo-right-sidebar/
-├── manifest.json         插件清单（当前版本 2.8.0-beta.2；含 contributes.windows）
+├── manifest.json         插件清单（当前版本 2.7.0；含 contributes.windows）
 ├── index.js              主窗口入口（由 src 构建生成，勿直接修改）
 ├── window.js             独立窗口入口（由 src 构建生成，勿直接修改）
 ├── style.css             主侧栏、歌词、队列与独立窗口样式
@@ -43,7 +43,7 @@ node src/build.mjs --check
 node --test tests/sidebar-ui.test.mjs tests/build.test.mjs tests/window-geometry.test.mjs
 ```
 
-当前基线：`build --check` 通过（78 个共享导出），三份测试共 82 项通过。项目无第三方依赖；`tests/build.test.mjs` 负责版本、构建产物和关键源码断言，`tests/window-geometry.test.mjs` 与 `tests/sidebar-ui.test.mjs` 覆盖几何和 UI 纯函数。
+当前基线：`build --check` 通过（75 个共享导出），三份测试共 77 项通过。项目无第三方依赖；`tests/build.test.mjs` 负责版本、构建产物和关键源码断言，`tests/window-geometry.test.mjs` 与 `tests/sidebar-ui.test.mjs` 覆盖几何和 UI 纯函数。
 
 GitHub Actions 的 `CI` 与 `Release` 共用 `.github/workflows/verify.yml`。Release ZIP 只打包安装必需文件：`manifest.json`、`index.js`、`window.js`、`style.css`、`icon.svg`、`echo-plugins.json`、`README.md`、`CHANGELOG.md`、`LICENSE` 与本版 `RELEASE_NOTES-*.md`。
 
@@ -74,9 +74,9 @@ GitHub Actions 的 `CI` 与 `Release` 共用 `.github/workflows/verify.yml`。Re
 - 版本按整版递增：`2.7.0 → 2.8.0 → 2.9.0 → 2.10.0`，不再发布小补丁版本。
 - 每次新迭代先放在 `测试版\echo-right-sidebar-<下个整版>-beta.N`；每个 beta 目录独立保留，不覆盖、不改名。只有用户明确要求正式发布时，才复制为 `正式版\echo-right-sidebar-<X.Y.Z>`。
 - beta 发布为 GitHub **Pre-release**；`.github/workflows/release.yml` 对 `-beta.N` 自动追加 `--prerelease --latest=false`，正式版仍按普通 Release 发布。
-- 本地发布与远端校验：`node v250-test\publish.mjs <version>` → `node v250-test\verify-remote.mjs <version>`（先执行 `Remove-Item Env:GITHUB_TOKEN`；`--dry-run` 只做本地检查）。
-- `v250-test\release-common.mjs` 同时支持 `X.Y.Z` 与 `X.Y.Z-beta.N`，并在 `正式版/`、`测试版/` 下定位工作副本。
-- **官方插件源注意**：官方源索引指向本仓库，EchoMusic 在线源读取默认分支 `HEAD` 的 `manifest.json` 并以 `archive/HEAD.zip` 下载。向 `main` 发布 beta 提交会让官方源提前识别该 beta；如果不想让 beta 进入官方源，需要先让 `main` 保持在正式版，beta 仅放独立分支 / 独立仓库，等正式发布时再合并。
+- 本地发布与远端校验：`node v250-test\publish.mjs <version>` → `node v250-test\verify-remote.mjs <version>`（先执行 `Remove-Item Env:GITHUB_TOKEN`；`--dry-run` 只做本地检查）。`--branch <name>` 可显式指定目标分支。
+- `v250-test\release-common.mjs` 同时支持 `X.Y.Z` 与 `X.Y.Z-beta.N`，并在 `正式版/`、`测试版/` 下定位工作副本；正式版默认目标 `main`，beta 默认目标 `beta`，显式把 beta 指向 `main` 会直接拒绝。
+- **官方插件源隔离策略**：官方源读取默认分支 `main` 的 `manifest.json` 并以 `archive/HEAD.zip` 下载。2027-01-01 已用非 force 新提交把 `main` 恢复为正式版 `2.7.0`；后续 beta 只发布到 `beta` 分支并创建 Pre-release，不更新 `main`；只有正式版才允许更新 `main`。`publish.mjs` 与 `verify-remote.mjs` 已按此实现。
 
 ## 相关链接
 

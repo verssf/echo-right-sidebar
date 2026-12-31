@@ -8,12 +8,16 @@
       "repo": "https://github.com/verssf/echo-right-sidebar",
       "homepage": "https://github.com/verssf/echo-right-sidebar",
       "tags": [
-        "player",
-        "queue",
+        "echomusic",
+        "echomusic-plugin",
+        "music-player",
         "lyrics",
         "sidebar",
-        "appearance",
-        "window"
+        "plugin",
+        "electron",
+        "vue",
+        "javascript",
+        "theme"
       ]
     }
   ]

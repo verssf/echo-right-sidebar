@@ -435,10 +435,6 @@ const clampFloatToArea = (bounds, area) => ({
 const floatRestoreWidth = (restoreBounds) =>
   clamp(roundTo4(restoreBounds.width), FLOAT_MIN_WIDTH, FLOAT_MAX_WIDTH);
 
-// 贴边宽度严格取设置值（260–440，设置滑块为 2px 步进）；不在这里主动做 4px 取整。
-const snapWidthForSettings = (value) =>
-  clamp(Math.round(Number(value) || WIDTH_MIN), WIDTH_MIN, WIDTH_MAX);
-
 // 主窗口保存的 floatBounds 始终是未贴边恢复几何（展开宽度；贴边时 x 记在贴边位置，y / 高度仍是未贴边值）。
 // 贴边时真实窗口是满高侧边栏，不能把满高 / 全宽尺寸写回，否则离开边缘或重启后回不到用户原来的大小。
 const persistFloatBounds = ({ bounds, edge, restoreBounds, area }) => {
@@ -874,31 +870,6 @@ const buildDuetLayout = (lines) => {
   });
   return { duet: true, lines: out, sides: { left: soloOrder[0], right: soloOrder[1] } };
 };
-
-/**
- * 把歌词原始行号映射到实际渲染的可见行号：单独成行的角色标记会被对唱布局隐藏，
- * 不能再用原始行号直接索引 DOM 节点。隐藏行优先落到下一条可见行，末尾则回落到上一条。
- */
-const resolveVisibleLyricIndex = (hiddenFlags, targetIndex) => {
-  const hidden = Array.isArray(hiddenFlags) ? hiddenFlags : [];
-  if (hidden.length === 0) return Math.max(0, Math.floor(Number(targetIndex) || 0));
-  const count = hidden.length;
-  const index = clamp(Math.floor(Number(targetIndex) || 0), 0, count - 1);
-  if (!hidden[index]) return index;
-  for (let next = index + 1; next < count; next += 1) {
-    if (!hidden[next]) return next;
-  }
-  for (let previous = index - 1; previous >= 0; previous -= 1) {
-    if (!hidden[previous]) return previous;
-  }
-  return -1;
-};
-
-/** 三行小歌词按上半区实际可用高度决定是否自动隐藏；0 表示尚未测量完成。 */
-const shouldAutoHideSmallLyrics = (baseNowHeight, compactNowHeight, stripNeedHeight) =>
-  baseNowHeight > 0 &&
-  compactNowHeight > 0 &&
-  baseNowHeight < compactNowHeight + stripNeedHeight;
 
 /** 队列某一行在可视区是否完整可见（与“回到正在播放”按钮的显示条件一致）。 */
 const isQueueRowFullyVisible = (position, scrollTop, viewportHeight) => {
@@ -1703,14 +1674,8 @@ function createSidebarUI(env) {
             viewportPad.value + layout.tops[targetIndex] - (el.clientHeight - nodeHeight) / 2,
           );
         } else {
-          const hiddenFlags = duetActive.value
-            ? duetLayout.value.lines.map((line) => Boolean(line.hidden))
-            : [];
-          const renderedIndex = resolveVisibleLyricIndex(hiddenFlags, targetIndex);
-          const node =
-            renderedIndex >= 0
-              ? el.querySelector(`.ers-lyric-line[data-ers-lyric-index="${renderedIndex}"]`)
-              : null;
+          const nodes = el.querySelectorAll(".ers-lyric-line");
+          const node = nodes[targetIndex];
           if (!node) return;
           // 顶部留白由 measure() 写入 viewportPad，但 DOM 要等下一次渲染才生效。
           // 同一微任务里先 measure() 再量 offsetTop 会读到旧留白，高亮句会偏出一截；
@@ -4258,7 +4223,6 @@ function createSidebarUI(env) {
     setup() {
       const rootEl = ref(null);
       const rootHeight = ref(0);
-      const rootWidth = ref(0);
       // 歌词视图下收起小歌词后的信息区高度（px），用于高度过渡动画。
       const compactNowHeight = ref(0);
       // 三行小歌词（含翻译 / 罗马音与自身外边距）需要的高度，用于按实际空间判断是否自动隐藏。
@@ -4272,8 +4236,6 @@ function createSidebarUI(env) {
       const railCoverSrc = computed(() => (railCoverFallback.value ? railCoverRaw.value : railCover.value));
       const railPlaying = computed(() => Boolean(ctx.player.isPlaying?.value));
       let resizeObserver = null;
-      let compactMeasureTimer = 0;
-      let sidebarDisposed = false;
 
       watch(railCover, () => {
         railCoverFailed.value = false;
@@ -4281,7 +4243,6 @@ function createSidebarUI(env) {
       });
 
       const measureCompactNowHeight = () => {
-        if (sidebarDisposed) return;
         const aside = rootEl.value;
         if (!aside) return;
         const now = aside.querySelector(".ers-now");
@@ -4312,27 +4273,14 @@ function createSidebarUI(env) {
       };
       measureLyricsCompactHeight = measureCompactNowHeight;
 
-      const scheduleCompactMeasure = (delay = 60) => {
-        if (sidebarDisposed) return;
-        if (compactMeasureTimer) clearTimeout(compactMeasureTimer);
-        compactMeasureTimer = setTimeout(() => {
-          compactMeasureTimer = 0;
-          measureCompactNowHeight();
-        }, delay);
-      };
-
       const measureRoot = () => {
         const el = rootEl.value;
-        if (!el || el.clientHeight <= 0) return;
-        const nextHeight = el.clientHeight;
-        const nextWidth = el.clientWidth;
-        const heightChanged = rootHeight.value !== nextHeight;
-        const widthChanged = rootWidth.value !== nextWidth;
-        rootHeight.value = nextHeight;
-        rootWidth.value = nextWidth;
-        // 高度变化会改变封面等元素尺寸；宽度变化会改变翻译 / 罗马音换行，二者都要重测三行小歌词。
-        if (heightChanged) void nextTick(() => measureCompactNowHeight());
-        if (widthChanged) scheduleCompactMeasure();
+        if (el && el.clientHeight > 0) {
+          const changed = rootHeight.value !== el.clientHeight;
+          rootHeight.value = el.clientHeight;
+          // 侧栏高度变化会改变封面等元素尺寸，歌词视图下需重新量一次紧凑高度。
+          if (changed) void nextTick(() => measureCompactNowHeight());
+        }
       };
 
       onMounted(() => {
@@ -4352,11 +4300,6 @@ function createSidebarUI(env) {
       });
 
       onBeforeUnmount(() => {
-        sidebarDisposed = true;
-        if (compactMeasureTimer) {
-          clearTimeout(compactMeasureTimer);
-          compactMeasureTimer = 0;
-        }
         measureLyricsCompactHeight = () => {};
         if (resizeObserver) {
           resizeObserver.disconnect();
@@ -4386,13 +4329,10 @@ function createSidebarUI(env) {
       const tiny = computed(() => rootHeight.value > 0 && baseNowHeight.value < 300);
       // 按实测空间自动隐藏：收起状态的信息区高度 + 三行小歌词实际高度 > 当前 50% 可用高度时隐藏。
       // 这样独立窗口去掉标题条后能在默认尺寸下显示三行小歌词，而空间不足时仍会自动收起并上浮。
-      const lyricsAutoHidden = computed(() =>
-        shouldAutoHideSmallLyrics(
-          baseNowHeight.value,
-          compactNowHeight.value,
-          stripNeedHeight.value,
-        ),
-      );
+      const lyricsAutoHidden = computed(() => {
+        if (rootHeight.value <= 0 || compactNowHeight.value <= 0) return false;
+        return baseNowHeight.value < compactNowHeight.value + stripNeedHeight.value;
+      });
       const compactNow = computed(
         () => viewState.panel === "lyrics" || !settings.lyricsVisible || lyricsAutoHidden.value,
       );
